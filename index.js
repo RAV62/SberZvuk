@@ -535,59 +535,55 @@ Zvuk.prototype.clearAddPlayTrack = function (cmd) {
   var self = this;
   var defer = libQ.defer();
 
-  try {
-    var track = self.commandRouter.stateMachine.playQueue[cmd];
-    var trackId = self._trackIdFromUri(track && track.uri);
-    if (!trackId) {
-      defer.reject(new Error('ZVUK: не могу определить трек в очереди (uri: ' + (track && track.uri) + ')'));
-      return defer.promise;
-    }
-
-    self.getStreamUrl(trackId)
-      .then(function (url) {
-        self.logger.info('ZVUK: playing track ' + trackId + ' (' + url.split('?')[0].split('/').slice(-1)[0] + ')');
-        self._rememberMeta(track);
-        self._streamToTrack[url] = trackId;
-        self.commandRouter.stateMachine.setConsumeUpdateService('mpd', false, false);
-
-        // В этой сборке Volumio у stateMachine нет playStreamUrl,
-        // поэтому даём поток напрямую mpd-контроллеру (stop/clear/addid/playid).
-        if (typeof self.commandRouter.stateMachine.playStreamUrl === 'function') {
-          self.commandRouter.stateMachine.playStreamUrl(url, track.duration, track);
-          defer.resolve({});
-          return;
-        }
-
-        var mpd = self.commandRouter.pluginManager.getPlugin('music_service', 'mpd');
-        if (!mpd || typeof mpd.sendMpdCommand !== 'function') {
-          throw new Error('ZVUK: mpd plugin недоступен, нечем играть поток');
-        }
-
-        mpd.sendMpdCommand('stop', [])
-          .then(function () { return mpd.sendMpdCommand('clear', []); })
-          .then(function () { return mpd.sendMpdCommand('addid "' + url + '"', []); })
-          .then(function (result) {
-            var songid = result && result.data && result.data.songid;
-            if (songid === undefined) {
-              throw new Error('ZVUK: mpd не принял поток addid (нет songid)');
-            }
-            return mpd.sendMpdCommand('playid ' + songid, []);
-          })
-          .then(function () {
-            defer.resolve({});
-          })
-          .fail(function (e) {
-            defer.reject(e);
-          });
-      })
-      .fail(function (e) {
-        self.logger.error('ZVUK: clearAddPlayTrack failed: ' + e);
-        self.commandRouter.pushToastMessage('error', 'Звук', 'Не удалось получить ссылку на поток');
-        defer.reject(e);
-      });
-  } catch (e) {
-    defer.reject(e);
+  // Volumio может передать и объект трека, и его индекс в очереди — принимаем оба варианта
+  var track = cmd;
+  if (cmd === null || cmd === undefined || typeof cmd !== 'object') {
+    var idx = parseInt(cmd, 10);
+    track = isNaN(idx) ? null : (self.commandRouter.stateMachine.playQueue || [])[idx];
   }
+  var trackId = this._trackIdFromUri(track && track.uri);
+
+  self.logger.info('ZVUK: clearAddPlayTrack uri=' + (track && track.uri));
+
+  if (!trackId) {
+    self.logger.error('ZVUK: clearAddPlayTrack: не могу определить трек (cmd: ' +
+      String(JSON.stringify(cmd)).slice(0, 200) + ')');
+    self.commandRouter.pushToastMessage('error', 'Звук', 'Не удалось определить трек для воспроизведения');
+    defer.reject(new Error('ZVUK: не могу определить трек в очереди'));
+    return defer.promise;
+  }
+
+  self.getStreamUrl(trackId)
+    .then(function (url) {
+      self.logger.info('ZVUK: playing track ' + trackId + ' (' + url.split('?')[0].split('/').slice(-1)[0] + ')');
+      self._rememberMeta(track);
+      self._streamToTrack[url] = trackId;
+      self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
+
+      var mpd = self.commandRouter.pluginManager.getPlugin('music_service', 'mpd');
+      if (!mpd || typeof mpd.sendMpdCommand !== 'function') {
+        throw new Error('ZVUK: mpd plugin недоступен, нечем играть поток');
+      }
+
+      // Эталонная последовательность (как в плагине Яндекс.Музыки):
+      // stop -> clear -> addid "<url>" -> play. После clear очередь пуста,
+      // обычный play запускает только что добавленный трек.
+      mpd.sendMpdCommand('stop', [])
+        .then(function () { return mpd.sendMpdCommand('clear', []); })
+        .then(function () { return mpd.sendMpdCommand('addid "' + url + '"', []); })
+        .then(function (result) {
+          // Ответ addid логируем — по нему видно, взял ли mpd ссылку
+          self.logger.info('ZVUK: mpd addid ответ: ' + String(JSON.stringify(result)).slice(0, 120));
+          return mpd.sendMpdCommand('play', []);
+        })
+        .then(function () { defer.resolve({}); })
+        .fail(function (e) { defer.reject(e); });
+    })
+    .fail(function (e) {
+      self.logger.error('ZVUK: clearAddPlayTrack failed: ' + e);
+      self.commandRouter.pushToastMessage('error', 'Звук', 'Не удалось получить ссылку на поток');
+      defer.reject(e);
+    });
 
   return defer.promise;
 };
