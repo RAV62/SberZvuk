@@ -1,19 +1,27 @@
 {
   "name": "zvuk",
   "version": "1.0.0",
-  "description": "Стриминг музыки из Звук (zvuk.com) для Volumio",
+  "description": "Плагин Звуку (Звук) для Volumio: браузинг плейлистов и избранного",
   "main": "index.js",
-  "author": "ваше_имя",
-  "license": "MIT",
-  "volumio_info": {
-    "prettyName": "Звук",
-    "plugin_type": "music_service",
-    "plugin_name": "zvuk",
-    "icon": "fa-music",
-    "boot_priority": "extra",
-    "categories": [
-      "music-service"
-    ]
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
   },
-  "dependencies": {}
+  "keywords": [
+    "volumio",
+    "plugin",
+    "music",
+    "zvuk",
+    "sber"
+  ],
+  "author": "RAV62",
+  "license": "MIT",
+  "volumio": {
+    "type": "music_service",
+    "plugin_name": "zvuk",
+    "version": "1.0.0",
+    "icon": "fa fa-music"
+  },
+  "dependencies": {
+    "v-conf": "^2.1.0"
+  }
 }

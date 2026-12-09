@@ -1,110 +1,97 @@
-var fs=require('fs-extra');
-var path=require('path');
-var libQ=require('kew');
-var vconf=require('v-conf');
+'use strict';
 
-module.exports=ControllerZvuk;
+const fs = require('fs');
+const path = require('path');
+const vconf = require('v-conf');
 
-function ControllerZvuk(context) {
-  var self=this;
-  self.context=context;
-  self.commandRouter=context.coreCommand;
-  self.logger=context.logger;
-  self.configManager=context.configManager;
+module.exports = Zvuk;
+
+function Zvuk(context) {
+  var self = this;
+
+  self.context = context;
+  self.commandRouter = self.context.coreCommand;
+  self.logger = self.context.logger;
+  self.configManager = self.context.configManager;
+
+  self.config = new vconf();
+  self.token = null;
 }
 
-ControllerZvuk.prototype.onVolumioStart=function() {
-  var self=this;
-  var configFile=self.commandRouter.pluginConfigurationFile;
-  self.config=new (require('v-conf'))();
+Zvuk.prototype.onVolumioStart = function () {
+  var self = this;
+  var configFile = self.commandRouter.pluginConfigFile(self.getPluginId() + '/config.json');
   self.config.loadFile(configFile);
-  self.logger.info('ZVUK: plugin starting, token set: ' + (self.config.get('token') ? 'yes' : 'no'));
+};
+
+Zvuk.prototype.onStart = function () {
+  var self = this;
+  self.token = self.config.get('token') || null;
+  self.logger.info('ZVUK: plugin starting, token set: ' + (self.token ? 'yes' : 'no'));
   return libQ.resolve();
 };
 
-ControllerZvuk.prototype.onStart=function() {
-  var self=this;
-  self.addToBrowseSources();
+Zvuk.prototype.onStop = function () {
+  var self = this;
   return libQ.resolve();
 };
 
-ControllerZvuk.prototype.onStop=function() {
-  return libQ.resolve();
-};
-
-ControllerZvuk.prototype.getConfigurationFiles=function() {
+Zvuk.prototype.getConfigurationFiles = function () {
   return ['config.json'];
 };
 
-/* ---------- Источники ---------- */
+Zvuk.prototype.getPluginId = function () {
+  return 'music_service/zvuk';
+};
 
-ControllerZvuk.prototype.addToBrowseSources=function() {
-  var self=this;
-  self.commandRouter.volumioAddToBrowseSources({
+// ─── Браузинг: плитки Плейлисты / Избранное ───
+
+Zvuk.prototype.onLibraryChanged = function () {};
+
+Zvuk.prototype.getBrowseSources = function () {
+  return [{
     name: 'Звук',
+    albumart: '/albumart?sourceicon=music_service/zvuk/icons/zvuk.png',
     uri: 'zvuk',
     plugin_type: 'music_service',
     plugin_name: 'zvuk',
-    albumart: '/albumart?sourceicon=music_service/zvuk/icons/zvuk.png'
-  });
+    layout: 'grid'
+  }];
 };
 
-ControllerZvuk.prototype.handleBrowseUri=function(curUri) {
-  var self=this;
-  self.logger.info('ZVUK: browse ' + curUri);
-  switch (curUri) {
-    case 'zvuk':
-      return libQ.resolve({
-        navigation: {
-          prev: { uri: 'music', title: 'Музыка' },
-          lists: [{
+Zvuk.prototype.handleBrowseUri = function (uri) {
+  var self = this;
+  self.logger.info('ZVUK: browse ' + uri);
+
+  if (uri === 'zvuk') {
+    return {
+      navigation: {
+        prev: { uri: '' },
+        lists: [
+          {
             title: 'Звук',
-            icon: 'fa-music',
-            availableListViews: ['list', 'grid'],
+            availableListViews: ['grid', 'list'],
             items: [
-              { service: 'zvuk', type: 'folder', title: 'Плейлисты', uri: 'zvuk/playlists', icon: 'fa-list' },
-              { service: 'zvuk', type: 'folder', title: 'Избранное', uri: 'zvuk/favorites', icon: 'fa-heart' }
+              {
+                service: 'zvuk',
+                type: 'item-no-action',
+                title: 'Плейлисты',
+                icon: 'fa fa-list',
+                uri: 'zvuk/playlists'
+              },
+              {
+                service: 'zvuk',
+                type: 'item-no-action',
+                title: 'Избранное',
+                icon: 'fa fa-heart',
+                uri: 'zvuk/favorites'
+              }
             ]
-          }]
-        }
-      });
-    default:
-      return libQ.reject(new Error('ZVUK: unknown uri ' + curUri));
+          }
+        ]
+      }
+    };
   }
-};
 
-/* ---------- Настройки ---------- */
-
-ControllerZvuk.prototype.getUIConfig=function() {
-  var self=this;
-  var defer=libQ.defer();
-  defer.resolve({
-    page: { label: 'Звук', icon: 'fa-music' },
-    sections: [{
-      id: 'section_account',
-      element: 'section',
-      label: 'Аккаунт Звук',
-      icon: 'fa-plug',
-      onSave: { type: 'controller', endpoint: 'music_service/zvuk', method: 'saveOptions' },
-      saveButton: { label: 'Сохранить', data: ['token', 'quality'] },
-      content: [
-        { id: 'token', type: 'text', element: 'input', label: 'Токен', value: self.config.get('token') },
-        { id: 'quality', type: 'select', element: 'select', label: 'Качество', value: self.config.get('quality'),
-          options: [
-            { value: 'high', label: 'Высокое' },
-            { value: 'mid', label: 'Среднее' },
-            { value: 'low', label: 'Низкое' }
-          ] }
-      ]
-    }]
-  });
-  return defer.promise;
-};
-
-ControllerZvuk.prototype.saveOptions=function(data) {
-  var self=this;
-  if (data.token) self.config.set('token', data.token.trim());
-  if (data.quality) self.config.set('quality', data.quality);
-  self.commandRouter.pushToastMessage('success', 'Звук', 'Настройки сохранены');
-  return libQ.resolve();
+  return { navigation: { prev: { uri: 'zvuk' }, lists: [] } };
 };
