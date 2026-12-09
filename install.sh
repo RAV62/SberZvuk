@@ -13,6 +13,7 @@ echo "ZVUK: копируем плагин..."
 sudo mkdir -p /data/plugins/music_service
 sudo rm -rf "$DST_DIR"
 sudo cp -r "$SRC_DIR" "$DST_DIR"
+sudo chown -R volumio:volumio "$DST_DIR"
 
 # --- Зависимости Node.js (kew, v-conf) ---
 cd "$DST_DIR"
@@ -37,6 +38,7 @@ fi
 if [ ! -f "$CONF_DIR/config.json" ]; then
   sudo mkdir -p "$CONF_DIR"
   sudo cp "$DST_DIR/config.json" "$CONF_DIR/config.json"
+  sudo chown volumio:volumio "$CONF_DIR/config.json"
 fi
 
 # --- Регистрация в plugins.json с версией из package.json ---
@@ -48,7 +50,7 @@ PLUGINS_JSON = "/data/plugins/plugins.json"
 ENTRY = {
     "type": "music_service",
     "prettyName": "Звук",
-    "version": os.environ.get("ZVUK_VERSION", "0.0.6"),
+    "version": os.environ.get("ZVUK_VERSION", "0.0.8"),
     "icon": "fa-music",
     "isUpdated": False
 }
@@ -67,6 +69,8 @@ with open(PLUGINS_JSON, "w") as f:
     json.dump(data, f, indent=4, ensure_ascii=False)
 print("plugins.json updated, version", ENTRY["version"])
 EOF
+
+sudo chown -R volumio:volumio "$DST_DIR" "$CONF_DIR"
 
 echo "ZVUK: перезапуск Volumio..."
 sudo systemctl restart volumio

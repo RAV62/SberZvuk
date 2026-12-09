@@ -1,0 +1,5 @@
+cat >> ~/zvuk-test/.gitignore <<'EOF'
+# конфиги с секретами
+config.json
+*.local.json
+EOF
