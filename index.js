@@ -116,10 +116,16 @@ Zvuk.prototype.saveOptions = function (data) {
       self.config.set('token', data.token);
     }
     if (data && data.quality) {
-      self.config.set('quality', data.quality);
+      var q = (typeof data.quality === 'object') ? (data.quality.value || '') : data.quality;
+      self.config.set('quality', q);
     }
     self.token = self.config.get('token') || null;
     self.logger.info('ZVUK: options saved, token set: ' + (self.token ? 'yes' : 'no'));
+
+    // Тост: подтверждение сохранения
+    self.commandRouter.pushToastMessage('success', 'Звук',
+      'Настройки сохранены, токен: ' + (self.token ? 'задан' : 'не задан'));
+
     defer.resolve({});
   } catch (e) {
     defer.reject(new Error(e));
@@ -145,10 +151,12 @@ Zvuk.prototype.getBrowseSources = function () {
 
 Zvuk.prototype.handleBrowseUri = function (uri) {
   var self = this;
+  var defer = libQ.defer();
+
   self.logger.info('ZVUK: browse ' + uri);
 
   if (uri === 'zvuk') {
-    return {
+    defer.resolve({
       navigation: {
         prev: { uri: '' },
         lists: [
@@ -174,8 +182,10 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
           }
         ]
       }
-    };
+    });
+  } else {
+    defer.resolve({ navigation: { prev: { uri: 'zvuk' }, lists: [] } });
   }
 
-  return { navigation: { prev: { uri: 'zvuk' }, lists: [] } };
+  return defer.promise;
 };
