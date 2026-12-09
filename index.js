@@ -75,6 +75,7 @@ Zvuk.prototype.onStart = function () {
   var self = this;
   var defer = libQ.defer();
 
+  self.mpdPlugin = self.commandRouter.pluginManager.getPlugin('music_service', 'mpd');
   self.token = self.config.get('token') || null;
   self.logger.info('ZVUK: plugin starting, token set: ' + (self.token ? 'yes' : 'no'));
 
@@ -529,27 +530,38 @@ Zvuk.prototype.explodeUri = function (uri) {
   return defer.promise;
 };
 
-// Страховка: если Volumio вызвал воспроизведение напрямую в плагин,
-// берём трек из очереди, получаем поток и отдаём его mpd.
+// Определение трека для воспроизведения: Volumio передаёт объект трека,
+// для совместимости принимаем и индекс очереди (как в версии 0.0.7).
+Zvuk.prototype._trackFromCmd = function (cmd) {
+  var self = this;
+  if (cmd && typeof cmd === 'object' && cmd.uri) { return cmd; }
+  var q = self.commandRouter.stateMachine.playQueue;
+  if ((typeof cmd === 'number' || typeof cmd === 'string') && q && q[Number(cmd)]) {
+    return q[Number(cmd)];
+  }
+  return null;
+};
+
+// clearAddPlayTrack по образцу эталона: stop -> clear -> addid -> addtagid -> play.
+// addtagid вшивает название/исполнителя/альбом в очередь mpd, иначе плеер
+// мелькает сырой ссылкой потока (streamhq) вместо метаданных.
 Zvuk.prototype.clearAddPlayTrack = function (cmd) {
   var self = this;
   var defer = libQ.defer();
 
-  // Volumio может передать и объект трека, и его индекс в очереди — принимаем оба варианта
-  var track = cmd;
-  if (cmd === null || cmd === undefined || typeof cmd !== 'object') {
-    var idx = parseInt(cmd, 10);
-    track = isNaN(idx) ? null : (self.commandRouter.stateMachine.playQueue || [])[idx];
-  }
-  var trackId = this._trackIdFromUri(track && track.uri);
-
-  self.logger.info('ZVUK: clearAddPlayTrack uri=' + (track && track.uri));
-
+  var track = self._trackFromCmd(cmd);
+  var trackId = self._trackIdFromUri(track && track.uri);
   if (!trackId) {
     self.logger.error('ZVUK: clearAddPlayTrack: не могу определить трек (cmd: ' +
-      String(JSON.stringify(cmd)).slice(0, 200) + ')');
-    self.commandRouter.pushToastMessage('error', 'Звук', 'Не удалось определить трек для воспроизведения');
+      (typeof cmd === 'object' ? JSON.stringify(cmd).slice(0, 200) : cmd) + ')');
+    self.commandRouter.pushToastMessage('error', 'Звук', 'Не удалось определить трек в очереди');
     defer.reject(new Error('ZVUK: не могу определить трек в очереди'));
+    return defer.promise;
+  }
+
+  var mpd = self.mpdPlugin || self.commandRouter.pluginManager.getPlugin('music_service', 'mpd');
+  if (!mpd || typeof mpd.sendMpdCommand !== 'function') {
+    defer.reject(new Error('ZVUK: mpd plugin недоступен, нечем играть поток'));
     return defer.promise;
   }
 
@@ -558,22 +570,28 @@ Zvuk.prototype.clearAddPlayTrack = function (cmd) {
       self.logger.info('ZVUK: playing track ' + trackId + ' (' + url.split('?')[0].split('/').slice(-1)[0] + ')');
       self._rememberMeta(track);
       self._streamToTrack[url] = trackId;
-      self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
 
-      var mpd = self.commandRouter.pluginManager.getPlugin('music_service', 'mpd');
-      if (!mpd || typeof mpd.sendMpdCommand !== 'function') {
-        throw new Error('ZVUK: mpd plugin недоступен, нечем играть поток');
-      }
-
-      // Эталонная последовательность (как в плагине Яндекс.Музыки):
-      // stop -> clear -> addid "<url>" -> play. После clear очередь пуста,
-      // обычный play запускает только что добавленный трек.
-      mpd.sendMpdCommand('stop', [])
+      return mpd.sendMpdCommand('stop', [])
         .then(function () { return mpd.sendMpdCommand('clear', []); })
         .then(function () { return mpd.sendMpdCommand('addid "' + url + '"', []); })
-        .then(function (result) {
-          // Ответ addid логируем — по нему видно, взял ли mpd ссылку
-          self.logger.info('ZVUK: mpd addid ответ: ' + String(JSON.stringify(result)).slice(0, 120));
+        .then(function (resp) {
+          // mpd отвечает { Id: N } (Volumio-обёртка); у исходного ответа — songid в data
+          var songid = (resp && resp.Id !== undefined) ? resp.Id :
+                       (resp && resp.data && resp.data.songid);
+          if (songid === undefined) {
+            self.logger.warn('ZVUK: addid без Id в ответе: ' +
+              JSON.stringify(resp).slice(0, 200) + ' — играем без тегов');
+            return libQ.resolve();
+          }
+          var cmds = [];
+          if (track.title) { cmds.push({ command: 'addtagid', parameters: [songid, 'title', track.title] }); }
+          if (track.artist) { cmds.push({ command: 'addtagid', parameters: [songid, 'artist', track.artist] }); }
+          if (track.album) { cmds.push({ command: 'addtagid', parameters: [songid, 'album', track.album] }); }
+          if (cmds.length) { return mpd.sendMpdCommandArray(cmds); }
+          return libQ.resolve();
+        })
+        .then(function () {
+          self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
           return mpd.sendMpdCommand('play', []);
         })
         .then(function () { defer.resolve({}); })
@@ -586,6 +604,46 @@ Zvuk.prototype.clearAddPlayTrack = function (cmd) {
     });
 
   return defer.promise;
+};
+
+// ---------- Управление воспроизведением ----------
+// Тонкие обёртки над mpd-контроллером, как в эталоне Яндекс.Музыки:
+// сначала consume-режим, затем команда mpd.
+
+Zvuk.prototype.pause = function () {
+  var self = this;
+  self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
+  return self.mpdPlugin.pause();
+};
+
+Zvuk.prototype.resume = function () {
+  var self = this;
+  self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
+  return self.mpdPlugin.resume();
+};
+
+Zvuk.prototype.stop = function () {
+  var self = this;
+  self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
+  return self.mpdPlugin.stop();
+};
+
+Zvuk.prototype.next = function () {
+  var self = this;
+  self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
+  return self.mpdPlugin.next();
+};
+
+Zvuk.prototype.previous = function () {
+  var self = this;
+  self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
+  return self.mpdPlugin.previous();
+};
+
+Zvuk.prototype.seek = function (timepos) {
+  var self = this;
+  self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
+  return self.mpdPlugin.seek(timepos);
 };
 
 // Обогащение состояния: очередь ссылается на service-ссылку или на поток —
