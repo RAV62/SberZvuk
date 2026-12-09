@@ -38,15 +38,15 @@
           "options": [
             {
               "value": "high",
-              "label": "Высокое"
+              "label": "Высокое (320 kbps)"
             },
             {
               "value": "mid",
-              "label": "Среднее"
+              "label": "Среднее (128 kbps)"
             },
             {
-              "value": "low",
-              "label": "Низкое"
+              "value": "flac",
+              "label": "FLAC (нужна подписка)"
             }
           ]
         }

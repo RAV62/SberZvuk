@@ -18,7 +18,7 @@ PLUGINS_JSON = "/data/plugins/plugins.json"
 ENTRY = {
     "type": "music_service",
     "prettyName": "Звук",
-    "version": "0.0.3",
+    "version": "0.0.6",
     "icon": "fa-music",
     "isUpdated": False
 }

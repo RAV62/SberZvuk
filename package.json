@@ -1,15 +1,14 @@
 {
   "name": "zvuk",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "description": "Звук music service for Volumio",
   "main": "index.js",
-  "author": "you",
+  "author": "RAV62",
   "license": "MIT",
-  "volumio": {
-    "type": "music_service",
+  "volumio_info": {
+    "prettyName": "Звук",
+    "icon": "fa-music",
     "plugin_type": "music_service",
-    "icon": "zvuk.png",
-    "verbosity": 1,
-    "version": "0.0.5"
+    "boot_priority": "low"
   }
 }
