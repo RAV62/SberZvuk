@@ -1,7 +1,7 @@
-{
+﻿{
   "name": "zvuk",
   "version": "1.0.0",
-  "description": "Плагин Звуку (Звук) для Volumio: браузинг плейлистов и избранного",
+  "description": "РџР»Р°РіРёРЅ Р—РІСѓРєСѓ (Р—РІСѓРє) РґР»СЏ Volumio: Р±СЂР°СѓР·РёРЅРі РїР»РµР№Р»РёСЃС‚РѕРІ Рё РёР·Р±СЂР°РЅРЅРѕРіРѕ",
   "main": "index.js",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1"
@@ -22,6 +22,7 @@
     "icon": "fa fa-music"
   },
   "dependencies": {
-    "v-conf": "^2.1.0"
+    "v-conf": "*"
   }
 }
+
