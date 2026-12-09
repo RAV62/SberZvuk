@@ -1,78 +1,44 @@
-#!/usr/bin/env bash
-#
-# Установка плагина «Звук» для Volumio одной командой:
-#   git clone https://github.com/RAV62/SberZvuk.git zvuk && cd zvuk && sudo bash install.sh
-#
-set -e
+#!/bin/bash
+# ZVUK plugin install script.
+# Файлы плагина копирует и регистрирует штатный инсталлятор Volumio.
+# Здесь только установка npm-зависимостей, если они объявлены.
 
-SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
-DST_DIR="/data/plugins/music_service/zvuk"
-CONF_DIR="/data/configuration/music_service/zvuk"
+set -u
 
-echo "ZVUK: копируем плагин..."
-sudo mkdir -p /data/plugins/music_service
-sudo rm -rf "$DST_DIR"
-sudo cp -r "$SRC_DIR" "$DST_DIR"
-sudo chown -R volumio:volumio "$DST_DIR"
+PLUGIN_DIR="$(cd "$(dirname "$0")" && pwd)"
+LOG=/tmp/zvuk-npm-install.log
 
-# --- Зависимости Node.js (kew, v-conf) ---
-cd "$DST_DIR"
-NPM_BIN=""
-if [ -n "$(command -v npm)" ]; then
-  NPM_BIN="npm"
-elif [ -x /usr/local/bin/npm ]; then
-  NPM_BIN="/usr/local/bin/npm"
-elif [ -x /volumio/node_modules/npm/bin/npm-cli.js ]; then
-  NPM_BIN="node /volumio/node_modules/npm/bin/npm-cli.js"
-fi
+echo "ZVUK: устанавливаем зависимости..."
 
-if [ -n "$NPM_BIN" ]; then
-  echo "ZVUK: устанавливаем зависимости..."
-  sudo $NPM_BIN install --omit=dev
+if [ -f "$PLUGIN_DIR/package.json" ] && grep -q '"dependencies"' "$PLUGIN_DIR/package.json"; then
+  NPM=""
+  if command -v npm >/dev/null 2>&1; then
+    NPM="npm"
+  elif [ -f /volumio/node_modules/npm/bin/npm-cli.js ]; then
+    NPM="node /volumio/node_modules/npm/bin/npm-cli.js"
+  fi
+
+  if [ -n "$NPM" ]; then
+    cd "$PLUGIN_DIR"
+    if ! $NPM install --only=production > "$LOG" 2>&1; then
+      echo "ZVUK: ошибка npm, последние строки лога:"
+      tail -20 "$LOG"
+      exit 1
+    fi
+    echo "ZVUK: зависимости установлены"
+  else
+    echo "ZVUK: npm не найден, пропускаем установку зависимостей"
+  fi
 else
-  echo "ZVUK: npm не найден. Выполните 'sudo apt-get install -y npm' и запустите install.sh ещё раз."
-  exit 1
+  echo "ZVUK: зависимости не требуются"
 fi
 
-# --- Конфигурация: существующий токен при переустановке НЕ затирается ---
-if [ ! -f "$CONF_DIR/config.json" ]; then
-  sudo mkdir -p "$CONF_DIR"
-  sudo cp "$DST_DIR/config.json" "$CONF_DIR/config.json"
-  sudo chown volumio:volumio "$CONF_DIR/config.json"
+# Инсталлятор запускает скрипт от root — возвращаем файлы пользователю volumio,
+# чтобы сервер мог их читать.
+if id volumio >/dev/null 2>&1; then
+  chown -R volumio:volumio "$PLUGIN_DIR" 2>/dev/null || true
 fi
 
-# --- Регистрация в plugins.json с версией из package.json ---
-VERSION=$(python3 -c "import json;print(json.load(open('$DST_DIR/package.json'))['version'])")
-ZVUK_VERSION="$VERSION" python3 - <<'EOF'
-import json, os
-
-PLUGINS_JSON = "/data/plugins/plugins.json"
-ENTRY = {
-    "type": "music_service",
-    "prettyName": "Звук",
-    "version": os.environ.get("ZVUK_VERSION", "0.0.8"),
-    "icon": "fa-music",
-    "isUpdated": False
-}
-
-data = {}
-if os.path.isfile(PLUGINS_JSON):
-    with open(PLUGINS_JSON) as f:
-        try:
-            data = json.load(f)
-        except ValueError:
-            data = {}
-
-data.setdefault("music_service", {})["zvuk"] = ENTRY
-
-with open(PLUGINS_JSON, "w") as f:
-    json.dump(data, f, indent=4, ensure_ascii=False)
-print("plugins.json updated, version", ENTRY["version"])
-EOF
-
-sudo chown -R volumio:volumio "$DST_DIR" "$CONF_DIR"
-
-echo "ZVUK: перезапуск Volumio..."
-sudo systemctl restart volumio
-echo "ZVUK: плагин установлен, версия ${VERSION}"
+echo "ZVUK: install.sh завершён"
 echo "plugininstallend"
+exit 0
