@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 
 const fs = require('fs');
 const path = require('path');
@@ -28,12 +28,12 @@ Zvuk.prototype.onStart = function () {
   var self = this;
   self.token = self.config.get('token') || null;
   self.logger.info('ZVUK: plugin starting, token set: ' + (self.token ? 'yes' : 'no'));
-  return libQ.resolve();
+  return Promise.resolve();
 };
 
 Zvuk.prototype.onStop = function () {
   var self = this;
-  return libQ.resolve();
+  return Promise.resolve();
 };
 
 Zvuk.prototype.getConfigurationFiles = function () {
@@ -44,13 +44,13 @@ Zvuk.prototype.getPluginId = function () {
   return 'music_service/zvuk';
 };
 
-// ─── Браузинг: плитки Плейлисты / Избранное ───
+// в”Ђв”Ђв”Ђ Р‘СЂР°СѓР·РёРЅРі: РїР»РёС‚РєРё РџР»РµР№Р»РёСЃС‚С‹ / РР·Р±СЂР°РЅРЅРѕРµ в”Ђв”Ђв”Ђ
 
 Zvuk.prototype.onLibraryChanged = function () {};
 
 Zvuk.prototype.getBrowseSources = function () {
   return [{
-    name: 'Звук',
+    name: 'Р—РІСѓРє',
     albumart: '/albumart?sourceicon=music_service/zvuk/icons/zvuk.png',
     uri: 'zvuk',
     plugin_type: 'music_service',
@@ -69,20 +69,20 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
         prev: { uri: '' },
         lists: [
           {
-            title: 'Звук',
+            title: 'Р—РІСѓРє',
             availableListViews: ['grid', 'list'],
             items: [
               {
                 service: 'zvuk',
                 type: 'item-no-action',
-                title: 'Плейлисты',
+                title: 'РџР»РµР№Р»РёСЃС‚С‹',
                 icon: 'fa fa-list',
                 uri: 'zvuk/playlists'
               },
               {
                 service: 'zvuk',
                 type: 'item-no-action',
-                title: 'Избранное',
+                title: 'РР·Р±СЂР°РЅРЅРѕРµ',
                 icon: 'fa fa-heart',
                 uri: 'zvuk/favorites'
               }
@@ -95,3 +95,4 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
 
   return { navigation: { prev: { uri: 'zvuk' }, lists: [] } };
 };
+
