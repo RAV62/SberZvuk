@@ -1,6 +1,8 @@
 'use strict';
 
 const fs = require('fs');
+const path = require('path');
+const libQ = require('kew');
 const vconf = require('v-conf');
 
 module.exports = Zvuk;
@@ -17,73 +19,104 @@ function Zvuk(context) {
   self.token = null;
 }
 
-Zvuk.prototype.getName = function () {
-  return 'zvuk';
-};
-
-Zvuk.prototype.getCategory = function () {
-  return 'music_service';
-};
-
-Zvuk.prototype.onVolumioStart = function () {
-  var self = this;
-  var configFile = '/data/configuration/music_service/zvuk/config.json';
-
-  if (fs.existsSync(configFile)) {
-    self.config.loadFile(configFile);
-  }
-  return Promise.resolve();
-};
-
-Zvuk.prototype.onStart = function () {
-  var self = this;
-  self.token = self.config.get('token') || null;
-  self.logger.info('ZVUK: plugin starting, token set: ' + (self.token ? 'yes' : 'no'));
-  return Promise.resolve();
-};
-
-Zvuk.prototype.onStop = function () {
-  return Promise.resolve();
-};
-
 Zvuk.prototype.getConfigurationFiles = function () {
   return ['config.json'];
 };
 
-// ---- Настройки (страница плагина) ----
+Zvuk.prototype.getPluginId = function () {
+  return 'music_service/zvuk';
+};
+
+Zvuk.prototype.onVolumioStart = function () {
+  var self = this;
+  var defer = libQ.defer();
+
+  try {
+    var configFile = '/data/configuration/music_service/zvuk/config.json';
+    if (!fs.existsSync(configFile)) {
+      fs.mkdirSync(path.dirname(configFile), { recursive: true });
+      fs.copyFileSync(path.join(__dirname, 'config.json'), configFile);
+    }
+    self.config.loadFile(configFile);
+  } catch (e) {
+    self.logger.error('ZVUK: config load failed: ' + e);
+  }
+
+  defer.resolve({});
+  return defer.promise;
+};
+
+Zvuk.prototype.onStart = function () {
+  var self = this;
+  var defer = libQ.defer();
+
+  self.token = self.config.get('token') || null;
+  self.logger.info('ZVUK: plugin starting, token set: ' + (self.token ? 'yes' : 'no'));
+
+  defer.resolve({});
+  return defer.promise;
+};
+
+Zvuk.prototype.onStop = function () {
+  var self = this;
+  var defer = libQ.defer();
+
+  defer.resolve({});
+  return defer.promise;
+};
+
+// ---------- Настройки плагина ----------
 
 Zvuk.prototype.getUIConfig = function () {
   var self = this;
-  var uiconf = JSON.parse(fs.readFileSync(__dirname + '/UIConfig.json', 'utf8'));
+  var defer = libQ.defer();
+  var lang_code = self.commandRouter.sharedVars.get('language_code');
 
-  uiconf.sections[0].content[0].value = self.config.get('token') || '';
-  uiconf.sections[0].content[1].value = self.config.get('quality') || 'high';
+  self.commandRouter.i18nJson(__dirname + '/i18n/strings_' + lang_code + '.json',
+    __dirname + '/i18n/strings_en.json',
+    __dirname + '/UIConfig.json',
+    self,
+    function () { return self.config; },
+    function () { return { lang: lang_code }; })
+    .then(function (uiconf) {
+      defer.resolve(uiconf);
+    })
+    .fail(function (e) {
+      defer.reject(new Error(e));
+    });
 
-  return Promise.resolve(uiconf);
+  return defer.promise;
+};
+
+Zvuk.prototype.setUIConfig = function (data) {
+  var self = this;
+  var defer = libQ.defer();
+  defer.resolve({});
+  return defer.promise;
 };
 
 Zvuk.prototype.saveOptions = function (data) {
   var self = this;
-  var configFile = '/data/configuration/music_service/zvuk/config.json';
+  var defer = libQ.defer();
 
-  self.config.set('token', data['token'] || '');
-  self.config.set('quality', data['quality'] || 'high');
-
-  // Надёжная запись: правим value в существующей структуре файла
   try {
-    var saved = JSON.parse(fs.readFileSync(configFile, 'utf8'));
-    if (saved.token) { saved.token.value = self.config.get('token'); }
-    if (saved.quality) { saved.quality.value = self.config.get('quality'); }
-    fs.writeFileSync(configFile, JSON.stringify(saved, null, 2));
+    if (data && data.token !== undefined) {
+      self.config.set('token', data.token);
+    }
+    if (data && data.quality) {
+      self.config.set('quality', data.quality);
+    }
+    self.token = self.config.get('token') || null;
+    self.logger.info('ZVUK: options saved, token set: ' + (self.token ? 'yes' : 'no'));
+    defer.resolve({});
   } catch (e) {
-    self.logger.error('ZVUK: cannot write config: ' + e);
+    defer.reject(new Error(e));
   }
 
-  self.commandRouter.pushToastMessage('success', 'Zvuk', 'Настройки сохранены');
-  return Promise.resolve({});
+  return defer.promise;
 };
 
-// ---- Браузинг: плитки Плейлисты / Избранное ----
+// ---------- Браузинг: плитки Плейлисты / Избранное ----------
 
 Zvuk.prototype.onLibraryChanged = function () {};
 

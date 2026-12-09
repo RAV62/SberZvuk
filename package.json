@@ -1,6 +1,6 @@
 {
   "name": "zvuk",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Zvuk (Sber) music service plugin for Volumio",
   "main": "index.js",
   "scripts": {
@@ -24,9 +24,10 @@
       "amd64"
     ],
     "details": "Zvuk music service for Volumio",
-    "changelog": "0.0.2: fixed config loading and startup crash"
+    "changelog": "libQ promises, UIConfig, encoding fixes"
   },
   "dependencies": {
+    "kew": "*",
     "v-conf": "*"
   }
 }
