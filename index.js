@@ -1,10 +1,5 @@
 'use strict';
 
-// Звук для Volumio — v0.0.6
-// 0.0.6: воспроизведение (explodeUri -> прямая ссылка на поток в mpd),
-//        clearAddPlayTrack и getState как страховка,
-//        REST-фолбэк получения ссылок на поток.
-
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
@@ -13,7 +8,6 @@ const vconf = require('v-conf');
 
 module.exports = Zvuk;
 
-const STREAM_HOST = 'stream.zvuk.com';
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
 // GraphQL-запросы (по мотивам открытых клиентов API Звука)
@@ -21,10 +15,19 @@ const Q_USER_TRACKS = 'query userTracks($orderBy: TrackOrderByType, $orderDirect
 const Q_TRACKS = 'query getTracks($ids: [ID!]!) { getTracks(ids: $ids) { id title duration explicit artists { id title image { src } } release { id title date type image { src } } } }';
 const Q_COLLECTION_PLAYLISTS = 'query getCollection { collection { playlists { id title duration image { src } } } }';
 const Q_PLAYLIST = 'query getPlaylists($ids: [ID!]!) { getPlaylists(ids: $ids) { id title duration image { src } tracks { id title duration artists { id title image { src } } release { id title image { src } } } } }';
+// Фолбэк-запрос прямых ссылок на поток через GraphQL (качества mid/high/flac)
+const Q_STREAM = 'query getMedia($ids: [ID!]!) { getTracks(ids: $ids) { id stream { mid high flac } } }';
 
-// Прямые ссылки на поток: у трека stream { mid (128 kbps), high (320 kbps), flac (по подписке) }
-const Q_STREAM = 'query getMedia($ids: [ID!]!) { media: getMedia(ids: $ids) { ... on Track { id stream { mid { url path } high { url path } flac { url path } } } } }';
-const Q_STREAM_NOFLAC = 'query getMedia($ids: [ID!]!) { media: getMedia(ids: $ids) { ... on Track { id stream { mid { url path } high { url path } } } } }';
+// Качества Звука: mid — 128 kbps, high — 320 kbps, flac — по подписке.
+// Цепочка деградации: если качество недоступно, пробуем следующее по списку.
+const QUALITY_FALLBACK = {
+  'flac': ['flac', 'high', 'mid'],
+  'high': ['high', 'mid'],
+  'mid': ['mid']
+};
+
+// Хосты REST-эндпоинта потока; пробуем по очереди
+const STREAM_HOSTS = ['https://zvuk.com', 'https://api.zvuk.com'];
 
 function Zvuk(context) {
   var self = this;
@@ -36,6 +39,9 @@ function Zvuk(context) {
 
   self.config = new vconf();
   self.token = null;
+  // Кэш метаданных по id трека — для getState и ссылка → трек
+  self._metaCache = {};
+  self._streamToTrack = {};
 }
 
 Zvuk.prototype.getConfigurationFiles = function () {
@@ -72,6 +78,7 @@ Zvuk.prototype.onStart = function () {
   self.token = self.config.get('token') || null;
   self.logger.info('ZVUK: plugin starting, token set: ' + (self.token ? 'yes' : 'no'));
 
+  // Регистрация источника «Звук» в сетке источников
   self.commandRouter.volumioAddToBrowseSources({
     name: 'Звук',
     uri: 'zvuk',
@@ -88,6 +95,7 @@ Zvuk.prototype.onStop = function () {
   var self = this;
   var defer = libQ.defer();
 
+  // Убираем источник из сетки, когда плагин остановлен
   self.commandRouter.volumioRemoveBrowseSources('zvuk');
 
   defer.resolve({});
@@ -134,11 +142,15 @@ Zvuk.prototype.saveOptions = function (data) {
     }
     if (data && data.quality) {
       var q = (typeof data.quality === 'object') ? (data.quality.value || '') : data.quality;
+      // Совместимость со старыми настройками: low = mid
+      if (q === 'low') { q = 'mid'; }
       self.config.set('quality', q);
     }
     self.token = self.config.get('token') || null;
-    self.logger.info('ZVUK: options saved, token set: ' + (self.token ? 'yes' : 'no') + ', quality: ' + self.config.get('quality'));
+    self.logger.info('ZVUK: options saved, token set: ' + (self.token ? 'yes' : 'no') +
+      ', quality: ' + self.config.get('quality'));
 
+    // Тост: подтверждение сохранения
     self.commandRouter.pushToastMessage('success', 'Звук',
       'Настройки сохранены, токен: ' + (self.token ? 'задан' : 'не задан'));
 
@@ -207,6 +219,157 @@ Zvuk.prototype._gql = function (query, op, variables) {
   return defer.promise;
 };
 
+// GET-запрос к REST API Звука (например, api/tiny/track/stream)
+Zvuk.prototype._rest = function (url) {
+  var self = this;
+  var defer = libQ.defer();
+
+  var req = https.request(url, {
+    method: 'GET',
+    headers: {
+      'X-Auth-Token': self.token || '',
+      'Accept': 'application/json, text/plain, */*',
+      'Referer': 'https://zvuk.com/',
+      'User-Agent': UA
+    }
+  }, function (res) {
+    var chunks = [];
+    res.on('data', function (c) { chunks.push(c); });
+    res.on('end', function () {
+      var text = Buffer.concat(chunks).toString('utf8');
+      if (res.statusCode === 401 || res.statusCode === 403) {
+        defer.reject(new Error('Звук не принял токен (HTTP ' + res.statusCode + ')'));
+        return;
+      }
+      if (res.statusCode !== 200) {
+        defer.reject(new Error('Звук REST: HTTP ' + res.statusCode));
+        return;
+      }
+      var data;
+      try { data = JSON.parse(text || '{}'); } catch (e) {
+        defer.reject(new Error('Звук REST вернул не JSON'));
+        return;
+      }
+      defer.resolve(data);
+    });
+  });
+  req.on('error', function (e) { defer.reject(new Error('Звук: нет связи (' + e.message + ')')); });
+  req.setTimeout(15000, function () {
+    req.destroy();
+    defer.reject(new Error('Звук: таймаут запроса'));
+  });
+  req.end();
+
+  return defer.promise;
+};
+
+// Поиск первой http-ссылки в JSON-ответе (формат ответа может меняться)
+function findStreamUrl(obj, depth) {
+  if (depth > 5 || obj === null || obj === undefined) { return null; }
+  if (typeof obj === 'string') {
+    return /^https?:\/\//.test(obj) ? obj : null;
+  }
+  if (typeof obj !== 'object') { return null; }
+  // Сначала смотрим в ключи, где ссылка бывает чаще всего
+  var preferred = ['stream', 'url', 'stream_url', 'high', 'mid', 'flac', 'data'];
+  for (var i = 0; i < preferred.length; i++) {
+    if (preferred[i] in obj) {
+      var found = findStreamUrl(obj[preferred[i]], depth + 1);
+      if (found) { return found; }
+    }
+  }
+  var keys = Object.keys(obj);
+  for (var j = 0; j < keys.length; j++) {
+    var found2 = findStreamUrl(obj[keys[j]], depth + 1);
+    if (found2) { return found2; }
+  }
+  return null;
+}
+
+// Прямая ссылка на поток через GraphQL (фолбэк)
+Zvuk.prototype._streamFromGql = function (trackId, quality) {
+  var self = this;
+  return self._gql(Q_STREAM, 'getMedia', { ids: [String(trackId)] })
+    .then(function (data) {
+      var list = data.getTracks || [];
+      var t = list[0] || {};
+      var stream = t.stream || t.media || {};
+      return findStreamUrl(stream[quality] || stream, 0);
+    });
+};
+
+// Прямая ссылка на поток: REST по двум хостам → GraphQL. Возвращает промис со ссылкой.
+Zvuk.prototype._streamRequest = function (trackId, quality) {
+  var self = this;
+  var defer = libQ.defer();
+
+  var urls = STREAM_HOSTS.map(function (h) {
+    return h + '/api/tiny/track/stream?item=' + encodeURIComponent(trackId) + '&quality=' + encodeURIComponent(quality);
+  });
+
+  function tryNext(idx) {
+    if (idx >= urls.length) {
+      // REST не ответил ссылкой — пробуем GraphQL
+      self.logger.info('ZVUK: REST stream failed, trying GraphQL fallback');
+      self._streamFromGql(trackId, quality)
+        .then(function (url) {
+          if (!url) { defer.reject(new Error('Звук не отдал ссылку на поток (GraphQL)')); }
+          else { defer.resolve(url); }
+        })
+        .fail(function (e) { defer.reject(e); });
+      return;
+    }
+    self._rest(urls[idx])
+      .then(function (data) {
+        var url = findStreamUrl(data, 0);
+        if (!url) {
+          self.logger.info('ZVUK: no stream url in response from ' + urls[idx].split('/api/')[0]);
+          tryNext(idx + 1);
+          return;
+        }
+        defer.resolve(url);
+      })
+      .fail(function (e) {
+        self.logger.info('ZVUK: stream host failed (' + urls[idx].split('/api/')[0] + '): ' + e.message);
+        tryNext(idx + 1);
+      });
+  }
+
+  tryNext(0);
+  return defer.promise;
+};
+
+// Ссылка на поток с цепочкой деградации качества (flac → high → mid)
+Zvuk.prototype.getStreamUrl = function (trackId) {
+  var self = this;
+  var requested = (self.config.get('quality') || 'high');
+  if (requested === 'low') { requested = 'mid'; }
+  var chain = QUALITY_FALLBACK[requested] || ['high', 'mid'];
+
+  function attempt(idx) {
+    var q = chain[idx];
+    return self._streamRequest(trackId, q)
+      .then(function (url) {
+        if (q !== requested) {
+          self.logger.info('ZVUK: quality ' + requested + ' unavailable, playing ' + q);
+        }
+        return url;
+      })
+      .fail(function (e) {
+        var msg = String(e && e.message ? e.message : e);
+        // Токен не принят — деградировать бессмысленно, отдаём ошибку
+        if (msg.indexOf('не принял токен') !== -1) { throw e; }
+        if (idx + 1 < chain.length) {
+          self.logger.info('ZVUK: stream via ' + q + ' failed: ' + msg + ' — trying ' + chain[idx + 1]);
+          return attempt(idx + 1);
+        }
+        throw e;
+      });
+  }
+
+  return attempt(0);
+};
+
 // ---------- Преобразование API → элементы Volumio ----------
 
 function cover(node) {
@@ -235,6 +398,7 @@ function trackToItem(t) {
     service: 'zvuk',
     type: 'song',
     title: t.title,
+    name: t.title,
     artist: artistsStr(t),
     album: rel.title || '',
     albumart: art,
@@ -244,9 +408,17 @@ function trackToItem(t) {
   };
 }
 
-// ---------- Объекты треков (для браузинга и воспроизведения) ----------
+// Метаданные треков одним пакетным запросом
+Zvuk.prototype._getTracksMeta = function (ids) {
+  var self = this;
+  if (!ids || !ids.length) { return libQ.resolve([]); }
+  return self._gql(Q_TRACKS, 'getTracks', { ids: ids })
+    .then(function (data) {
+      return (data.getTracks || []).map(trackToItem).filter(function (x) { return x; });
+    });
+};
 
-Zvuk.prototype._getLikedTrackObjects = function () {
+Zvuk.prototype._getLikedTracks = function () {
   var self = this;
   return self._gql(Q_USER_TRACKS, 'userTracks', { orderBy: 'dateAdded', orderDirection: 'desc' })
     .then(function (data) {
@@ -256,286 +428,166 @@ Zvuk.prototype._getLikedTrackObjects = function () {
       rows.forEach(function (r, i) {
         if (r.id !== null && r.id !== undefined) {
           var sid = String(r.id);
-          if (order[sid] === undefined) {
-            order[sid] = i;
-            ids.push(sid);
-          }
+          order[sid] = i;
+          ids.push(sid);
         }
       });
       if (!ids.length) { return []; }
-      return self._gql(Q_TRACKS, 'getTracks', { ids: ids }).then(function (d2) {
-        var byId = {};
-        ((d2.getTracks) || []).forEach(function (t) {
-          if (t && t.id !== null && t.id !== undefined) { byId[String(t.id)] = t; }
+      return self._getTracksMeta(ids).then(function (items) {
+        items.sort(function (a, b) {
+          return (order[a.uri.replace('zvuk/track/', '')] || 0) - (order[b.uri.replace('zvuk/track/', '')] || 0);
         });
-        return ids.map(function (id) { return byId[id]; }).filter(function (t) { return t; });
+        return items;
       });
     });
 };
 
-Zvuk.prototype._getPlaylistTrackObjects = function (playlistId) {
+Zvuk.prototype._getUserPlaylists = function () {
+  var self = this;
+  return self._gql(Q_COLLECTION_PLAYLISTS, 'getCollection', {})
+    .then(function (data) {
+      var list = ((data.collection || {}).playlists) || [];
+      return list.filter(function (p) { return p && p.id !== null && p.title; }).map(function (p) {
+        return {
+          service: 'zvuk',
+          type: 'folder',
+          title: p.title,
+          albumart: cover(p),
+          icon: cover(p) ? undefined : 'fa fa-list',
+          uri: 'zvuk/playlist/' + p.id
+        };
+      });
+    });
+};
+
+Zvuk.prototype._getPlaylistTracks = function (playlistId) {
   var self = this;
   return self._gql(Q_PLAYLIST, 'getPlaylists', { ids: [String(playlistId)] })
     .then(function (data) {
-      var p = (data.getPlaylists || [])[0] || {};
-      return (p.tracks || []).filter(function (t) { return t && t.id !== null && t.id !== undefined; });
-    });
-};
-
-// ---------- Ссылки на поток ----------
-
-Zvuk.prototype._buildStreamUrl = function (u) {
-  if (!u) { return null; }
-  var url = u.url || u.path || '';
-  if (!url) { return null; }
-  if (url.indexOf('http') === 0) { return url; }
-  return 'https://' + STREAM_HOST + (url.charAt(0) === '/' ? '' : '/') + url;
-};
-
-Zvuk.prototype._pickStream = function (stream) {
-  var self = this;
-  var q = self.config.get('quality') || 'high';
-  if (q === 'low') { q = 'mid'; }
-  var order;
-  if (q === 'flac') { order = ['flac', 'high', 'mid']; }
-  else if (q === 'mid') { order = ['mid', 'high']; }
-  else { order = ['high', 'mid', 'flac']; }
-  for (var i = 0; i < order.length; i++) {
-    var url = self._buildStreamUrl((stream || {})[order[i]]);
-    if (url) { return { url: url, quality: order[i] }; }
-  }
-  return null;
-};
-
-Zvuk.prototype._streamMapFromMedia = function (data) {
-  var self = this;
-  var map = {};
-  ((data || {}).media || []).forEach(function (m) {
-    if (!m || m.id === null || m.id === undefined) { return; }
-    var picked = self._pickStream(m.stream);
-    if (picked) { map[String(m.id)] = picked; }
-  });
-  return map;
-};
-
-// Ссылки на поток через GraphQL (getMedia)
-Zvuk.prototype._gqlStreamMap = function (ids, query) {
-  var self = this;
-  return self._gql(query, 'getMedia', { ids: ids })
-    .then(function (data) { return self._streamMapFromMedia(data); });
-};
-
-// Фолбэк: прямая ссылка через REST-эндпоинт Звука
-Zvuk.prototype._restStreamMap = function (ids) {
-  var self = this;
-  var defer = libQ.defer();
-
-  var req = https.request({
-    hostname: 'zvuk.com',
-    path: '/api/tiny/tracks?ids=' + ids.join(','),
-    method: 'GET',
-    headers: {
-      'X-Auth-Token': self.token,
-      'Accept': 'application/json, text/plain, */*',
-      'Referer': 'https://zvuk.com/',
-      'Origin': 'https://zvuk.com',
-      'User-Agent': UA
-    }
-  }, function (res) {
-    var chunks = [];
-    res.on('data', function (c) { chunks.push(c); });
-    res.on('end', function () {
-      try {
-        var data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        var list = Array.isArray(data) ? data : (data.tracks || []);
-        var map = {};
-        list.forEach(function (t) {
-          if (!t || t.id === undefined || !t.stream) { return; }
-          var s = String(t.stream);
-          var url = s;
-          if (url.indexOf('http') !== 0) {
-            url = 'https://' + STREAM_HOST + (url.charAt(0) === '/' ? '' : '/') + url;
-          }
-          var quality = 'mid';
-          if (s.indexOf('quality=flac') !== -1) { quality = 'flac'; }
-          else if (s.indexOf('quality=high') !== -1) { quality = 'high'; }
-          map[String(t.id)] = { url: url, quality: quality };
-        });
-        defer.resolve(map);
-      } catch (e) {
-        defer.resolve({});
-      }
-    });
-  });
-  req.on('error', function () { defer.resolve({}); });
-  req.setTimeout(15000, function () { req.destroy(); defer.resolve({}); });
-  req.end();
-
-  return defer.promise;
-};
-
-Zvuk.prototype._getStreamMap = function (ids) {
-  var self = this;
-  if (!ids || !ids.length) { return libQ.resolve({}); }
-  return self._gqlStreamMap(ids, Q_STREAM)
-    .then(function (map) { return map; })
-    .fail(function (e) {
-      self.logger.info('ZVUK: stream query with flac failed (' + e + '), retrying without flac');
-      return self._gqlStreamMap(ids, Q_STREAM_NOFLAC)
-        .fail(function (e2) {
-          self.logger.info('ZVUK: stream query failed (' + e2 + '), trying REST fallback');
-          return self._restStreamMap(ids);
-        });
-    });
-};
-
-// ---------- Сборка элементов очереди ----------
-
-Zvuk.prototype._trackToQueueItem = function (t, stream) {
-  var rel = t.release || {};
-  var art = cover(rel);
-  if (!art && t.artists) {
-    for (var i = 0; i < t.artists.length; i++) {
-      art = cover(t.artists[i]);
-      if (art) { break; }
-    }
-  }
-  if (!stream) { return null; }
-
-  return {
-    service: 'mpd',
-    type: 'song',
-    trackType: (stream.quality === 'flac') ? 'flac' : 'mp3',
-    title: t.title,
-    name: t.title,
-    artist: artistsStr(t),
-    album: rel.title || '',
-    albumart: art,
-    uri: stream.url,
-    duration: t.duration || 0,
-    bitrate: (stream.quality === 'mid') ? '128' : '320'
-  };
-};
-
-// Полные данные по трекам: метаданные + ссылки на поток, порядок сохраняется
-Zvuk.prototype._resolveTracks = function (ids) {
-  var self = this;
-  if (!ids || !ids.length) { return libQ.resolve([]); }
-  return self._gql(Q_TRACKS, 'getTracks', { ids: ids })
-    .then(function (data) {
-      var byId = {};
-      ((data.getTracks) || []).forEach(function (t) {
-        if (t && t.id !== null && t.id !== undefined) { byId[String(t.id)] = t; }
-      });
-      var ordered = ids.map(function (id) { return byId[String(id)]; }).filter(function (t) { return t; });
-      return self._getStreamMap(ordered.map(function (t) { return String(t.id); }))
-        .then(function (streamMap) {
-          var items = [];
-          ordered.forEach(function (t) {
-            var item = self._trackToQueueItem(t, streamMap[String(t.id)]);
-            if (item) { items.push(item); }
-          });
-          if (items.length < ordered.length) {
-            self.logger.warn('ZVUK: resolved ' + items.length + ' of ' + ordered.length + ' tracks (stream missing for rest)');
-          }
-          return items;
-        });
+      var list = data.getPlaylists || [];
+      var p = list[0] || {};
+      return (p.tracks || []).map(trackToItem).filter(function (x) { return x; });
     });
 };
 
 // ---------- Воспроизведение ----------
 
-// Volumio вызывает этот метод, когда в очередь попадает uri вида zvuk/track/...
-// или zvuk/playlist/... Возвращаем треки с прямыми ссылками на поток (service: mpd)
-// — дальше звук играет сам mpd.
+// id трека из service-ссылки
+Zvuk.prototype._trackIdFromUri = function (uri) {
+  if (typeof uri !== 'string') { return null; }
+  var m = uri.match(/^zvuk\/track\/(\d+)/);
+  return m ? m[1] : null;
+};
+
+// Кэшируем метаданные: id → элемент, потоковая ссылка → id
+Zvuk.prototype._rememberMeta = function (item) {
+  var self = this;
+  if (!item) { return; }
+  var tid = self._trackIdFromUri(item.uri);
+  if (tid) { self._metaCache[tid] = item; }
+};
+
+// Превращение service-ссылки в элементы очереди Volumio.
+// Одиночный трек, плейлист и «Избранное» поддерживаются напрямую.
 Zvuk.prototype.explodeUri = function (uri) {
   var self = this;
   var defer = libQ.defer();
 
-  self.logger.info('ZVUK: explode ' + uri);
+  self.logger.info('ZVUK: explodeUri ' + uri);
 
-  var finish = function (promise) {
-    promise
-      .then(function (items) { defer.resolve(items); })
-      .fail(function (e) {
-        self.logger.error('ZVUK: explode failed: ' + e);
-        defer.resolve([]);
-      });
-  };
-
-  if (uri.indexOf('zvuk/track/') === 0) {
-    finish(self._resolveTracks([uri.replace('zvuk/track/', '')]));
-  } else if (uri.indexOf('zvuk/playlist/') === 0) {
-    var plId = uri.replace('zvuk/playlist/', '');
-    finish(
-      self._getPlaylistTrackObjects(plId).then(function (tracks) {
-        var ids = tracks.map(function (t) { return String(t.id); });
-        return self._resolveTracks(ids);
-      })
-    );
+  if (self._trackIdFromUri(uri)) {
+    var tid = self._trackIdFromUri(uri);
+    if (self._metaCache[tid]) {
+      defer.resolve([self._metaCache[tid]]);
+    } else {
+      self._getTracksMeta([tid])
+        .then(function (items) {
+          if (!items.length) { defer.reject(new Error('Звук: трек не найден')); return; }
+          self._rememberMeta(items[0]);
+          defer.resolve(items);
+        })
+        .fail(function (e) { defer.reject(e); });
+    }
   } else if (uri === 'zvuk/favorites') {
-    finish(
-      self._getLikedTrackObjects().then(function (tracks) {
-        var ids = tracks.map(function (t) { return String(t.id); });
-        return self._resolveTracks(ids);
+    self._getLikedTracks()
+      .then(function (items) {
+        items.forEach(function (i) { self._rememberMeta(i); });
+        defer.resolve(items);
       })
-    );
+      .fail(function (e) { defer.reject(e); });
+  } else if (uri.indexOf('zvuk/playlist/') === 0) {
+    self._getPlaylistTracks(uri.replace('zvuk/playlist/', ''))
+      .then(function (items) {
+        items.forEach(function (i) { self._rememberMeta(i); });
+        defer.resolve(items);
+      })
+      .fail(function (e) { defer.reject(e); });
   } else {
-    defer.resolve([]);
+    defer.reject(new Error('ZVUK: не могу воспроизвести ' + uri));
   }
 
   return defer.promise;
 };
 
-// Страховка: если Volumio всё же вызовет воспроизведение на плагине,
-// передаём трек с прямой ссылкой в mpd.
-Zvuk.prototype.clearAddPlayTrack = function (track) {
+// Страховка: если Volumio вызвал воспроизведение напрямую в плагин,
+// берём трек из очереди, получаем поток и отдаём его mpd.
+Zvuk.prototype.clearAddPlayTrack = function (cmd) {
   var self = this;
   var defer = libQ.defer();
 
-  var uri = (track || {}).uri || '';
-  self.logger.info('ZVUK: clearAddPlayTrack ' + uri);
-
-  var playInMpd = function (item) {
-    try {
-      self.commandRouter.executeOnPlugin('music_service', 'mpd', 'clearAddPlayTrack', item);
-      defer.resolve({});
-    } catch (e) {
-      defer.reject(new Error('ZVUK: mpd handoff failed: ' + e));
+  try {
+    var track = self.commandRouter.stateMachine.playQueue[cmd];
+    var trackId = self._trackIdFromUri(track && track.uri);
+    if (!trackId) {
+      defer.reject(new Error('ZVUK: не могу определить трек в очереди (uri: ' + (track && track.uri) + ')'));
+      return defer.promise;
     }
-  };
 
-  if (uri.indexOf('zvuk/track/') === 0) {
-    self._resolveTracks([uri.replace('zvuk/track/', '')])
-      .then(function (items) {
-        if (items.length) { playInMpd(items[0]); }
-        else { defer.reject(new Error('ZVUK: поток недоступен')); }
+    self.getStreamUrl(trackId)
+      .then(function (url) {
+        self.logger.info('ZVUK: playing track ' + trackId + ' (' + url.split('?')[0].split('/').slice(-1)[0] + ')');
+        self._rememberMeta(track);
+        self._streamToTrack[url] = trackId;
+        self.commandRouter.stateMachine.setConsumeUpdateService('mpd', false, false);
+        self.commandRouter.stateMachine.playStreamUrl(url, track.duration, track);
+        defer.resolve({});
       })
-      .fail(function (e) { defer.reject(new Error('ZVUK: ' + e)); });
-  } else if (uri.indexOf('http') === 0) {
-    playInMpd(track);
-  } else {
-    defer.resolve({});
+      .fail(function (e) {
+        self.logger.error('ZVUK: clearAddPlayTrack failed: ' + e);
+        self.commandRouter.pushToastMessage('error', 'Звук', 'Не удалось получить ссылку на поток');
+        defer.reject(e);
+      });
+  } catch (e) {
+    defer.reject(e);
   }
 
   return defer.promise;
 };
 
+// Обогащение состояния: очередь ссылается на service-ссылку или на поток —
+// в обоих случаях показываем настоящие название, исполнителя и обложку.
 Zvuk.prototype.getState = function () {
   var self = this;
-  if (self.state) { return self.state; }
-  return {
-    status: 'stop',
-    service: 'zvuk',
-    position: 0,
-    seek: 0,
-    duration: 0,
-    randomly: false,
-    repeat: false,
-    repeatSingle: false,
-    volume: null,
-    mute: false
-  };
+  var state = self.commandRouter.stateMachine.getState();
+
+  var tid = self._trackIdFromUri(state.uri);
+  if (!tid && state.uri && state.uri.indexOf('http') === 0) {
+    tid = self._streamToTrack[state.uri] || null;
+  }
+
+  var meta = tid ? self._metaCache[tid] : null;
+  if (meta) {
+    state.service = 'zvuk';
+    state.trackType = 'mp3';
+    if (meta.title) { state.name = meta.title; }
+    if (meta.artist) { state.artist = meta.artist; }
+    if (meta.album) { state.album = meta.album; }
+    if (meta.albumart) { state.albumart = meta.albumart; }
+    if (meta.duration) { state.duration = meta.duration; }
+    state.uri = 'zvuk/track/' + tid;
+  }
+
+  return state;
 };
 
 // ---------- Браузинг ----------
@@ -588,9 +640,9 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
       }
     });
   } else if (uri === 'zvuk/favorites') {
-    self._getLikedTrackObjects()
-      .then(function (tracks) {
-        var items = tracks.map(trackToItem).filter(function (x) { return x; });
+    self._getLikedTracks()
+      .then(function (items) {
+        items.forEach(function (i) { self._rememberMeta(i); });
         defer.resolve({
           navigation: {
             prev: { uri: 'zvuk' },
@@ -608,19 +660,8 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
         });
       });
   } else if (uri === 'zvuk/playlists') {
-    self._gql(Q_COLLECTION_PLAYLISTS, 'getCollection', {})
-      .then(function (data) {
-        var list = ((data.collection || {}).playlists) || [];
-        var items = list.filter(function (p) { return p && p.id !== null && p.title; }).map(function (p) {
-          return {
-            service: 'zvuk',
-            type: 'folder',
-            title: p.title,
-            albumart: cover(p),
-            icon: cover(p) ? undefined : 'fa fa-list',
-            uri: 'zvuk/playlist/' + p.id
-          };
-        });
+    self._getUserPlaylists()
+      .then(function (items) {
         defer.resolve({
           navigation: {
             prev: { uri: 'zvuk' },
@@ -639,9 +680,9 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
       });
   } else if (uri.indexOf('zvuk/playlist/') === 0) {
     var plId = uri.replace('zvuk/playlist/', '');
-    self._getPlaylistTrackObjects(plId)
-      .then(function (tracks) {
-        var items = tracks.map(trackToItem).filter(function (x) { return x; });
+    self._getPlaylistTracks(plId)
+      .then(function (items) {
+        items.forEach(function (i) { self._rememberMeta(i); });
         defer.resolve({
           navigation: {
             prev: { uri: 'zvuk/playlists' },
