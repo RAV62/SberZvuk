@@ -1,7 +1,6 @@
-﻿'use strict';
+'use strict';
 
 const fs = require('fs');
-const path = require('path');
 const vconf = require('v-conf');
 
 module.exports = Zvuk;
@@ -18,10 +17,22 @@ function Zvuk(context) {
   self.token = null;
 }
 
+Zvuk.prototype.getName = function () {
+  return 'zvuk';
+};
+
+Zvuk.prototype.getCategory = function () {
+  return 'music_service';
+};
+
 Zvuk.prototype.onVolumioStart = function () {
   var self = this;
-  var configFile = self.commandRouter.pluginConfigFile(self.getPluginId() + '/config.json');
-  self.config.loadFile(configFile);
+  var configFile = '/data/configuration/music_service/zvuk/config.json';
+
+  if (fs.existsSync(configFile)) {
+    self.config.loadFile(configFile);
+  }
+  return Promise.resolve();
 };
 
 Zvuk.prototype.onStart = function () {
@@ -32,7 +43,6 @@ Zvuk.prototype.onStart = function () {
 };
 
 Zvuk.prototype.onStop = function () {
-  var self = this;
   return Promise.resolve();
 };
 
@@ -40,17 +50,46 @@ Zvuk.prototype.getConfigurationFiles = function () {
   return ['config.json'];
 };
 
-Zvuk.prototype.getPluginId = function () {
-  return 'music_service/zvuk';
+// ---- Настройки (страница плагина) ----
+
+Zvuk.prototype.getUIConfig = function () {
+  var self = this;
+  var uiconf = JSON.parse(fs.readFileSync(__dirname + '/UIConfig.json', 'utf8'));
+
+  uiconf.sections[0].content[0].value = self.config.get('token') || '';
+  uiconf.sections[0].content[1].value = self.config.get('quality') || 'high';
+
+  return Promise.resolve(uiconf);
 };
 
-// в”Ђв”Ђв”Ђ Р‘СЂР°СѓР·РёРЅРі: РїР»РёС‚РєРё РџР»РµР№Р»РёСЃС‚С‹ / РР·Р±СЂР°РЅРЅРѕРµ в”Ђв”Ђв”Ђ
+Zvuk.prototype.saveOptions = function (data) {
+  var self = this;
+  var configFile = '/data/configuration/music_service/zvuk/config.json';
+
+  self.config.set('token', data['token'] || '');
+  self.config.set('quality', data['quality'] || 'high');
+
+  // Надёжная запись: правим value в существующей структуре файла
+  try {
+    var saved = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    if (saved.token) { saved.token.value = self.config.get('token'); }
+    if (saved.quality) { saved.quality.value = self.config.get('quality'); }
+    fs.writeFileSync(configFile, JSON.stringify(saved, null, 2));
+  } catch (e) {
+    self.logger.error('ZVUK: cannot write config: ' + e);
+  }
+
+  self.commandRouter.pushToastMessage('success', 'Zvuk', 'Настройки сохранены');
+  return Promise.resolve({});
+};
+
+// ---- Браузинг: плитки Плейлисты / Избранное ----
 
 Zvuk.prototype.onLibraryChanged = function () {};
 
 Zvuk.prototype.getBrowseSources = function () {
   return [{
-    name: 'Р—РІСѓРє',
+    name: 'Звук',
     albumart: '/albumart?sourceicon=music_service/zvuk/icons/zvuk.png',
     uri: 'zvuk',
     plugin_type: 'music_service',
@@ -69,20 +108,20 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
         prev: { uri: '' },
         lists: [
           {
-            title: 'Р—РІСѓРє',
+            title: 'Звук',
             availableListViews: ['grid', 'list'],
             items: [
               {
                 service: 'zvuk',
                 type: 'item-no-action',
-                title: 'РџР»РµР№Р»РёСЃС‚С‹',
+                title: 'Плейлисты',
                 icon: 'fa fa-list',
                 uri: 'zvuk/playlists'
               },
               {
                 service: 'zvuk',
                 type: 'item-no-action',
-                title: 'РР·Р±СЂР°РЅРЅРѕРµ',
+                title: 'Избранное',
                 icon: 'fa fa-heart',
                 uri: 'zvuk/favorites'
               }
@@ -95,4 +134,3 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
 
   return { navigation: { prev: { uri: 'zvuk' }, lists: [] } };
 };
-

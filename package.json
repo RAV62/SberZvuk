@@ -1,6 +1,6 @@
-﻿{
+{
   "name": "zvuk",
-  "version": "1.0.0",
+  "version": "0.0.2",
   "description": "Zvuk (Sber) music service plugin for Volumio",
   "main": "index.js",
   "scripts": {
@@ -24,7 +24,7 @@
       "amd64"
     ],
     "details": "Zvuk music service for Volumio",
-    "changelog": "First release"
+    "changelog": "0.0.2: fixed config loading and startup crash"
   },
   "dependencies": {
     "v-conf": "*"

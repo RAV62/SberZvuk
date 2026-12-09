@@ -3,13 +3,13 @@
 PLUGIN_DIR="/data/plugins/music_service/zvuk"
 CONF_DIR="/data/configuration/music_service/zvuk"
 
-# 1. Первичная настройка конфигурации
+# Первичная настройка конфигурации
 if [ ! -f "$CONF_DIR/config.json" ]; then
   mkdir -p "$CONF_DIR"
   cp "$PLUGIN_DIR/config.json" "$CONF_DIR/config.json"
 fi
 
-# 2. Регистрация в plugins.json, иначе Volumio удалит плагин
+# Регистрация в plugins.json
 python3 - <<'EOF'
 import json
 import os
@@ -17,8 +17,8 @@ import os
 PLUGINS_JSON = "/data/plugins/plugins.json"
 ENTRY = {
     "type": "music_service",
-    "prettyName": "Звук",
-    "version": "1.0.0",
+    "prettyName": "Zvuk",
+    "version": "0.0.2",
     "icon": "fa-music",
     "isUpdated": False
 }
