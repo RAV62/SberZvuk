@@ -53,6 +53,15 @@ Zvuk.prototype.onStart = function () {
   self.token = self.config.get('token') || null;
   self.logger.info('ZVUK: plugin starting, token set: ' + (self.token ? 'yes' : 'no'));
 
+  // Регистрация источника «Звук» в сетке источников
+  self.commandRouter.volumioAddToBrowseSources({
+    name: 'Звук',
+    uri: 'zvuk',
+    plugin_type: 'music_service',
+    plugin_name: 'zvuk',
+    albumart: '/albumart?sourceicon=music_service/zvuk/icons/zvuk.png'
+  });
+
   defer.resolve({});
   return defer.promise;
 };
@@ -60,6 +69,9 @@ Zvuk.prototype.onStart = function () {
 Zvuk.prototype.onStop = function () {
   var self = this;
   var defer = libQ.defer();
+
+  // Убираем источник из сетки, когда плагин остановлен
+  self.commandRouter.volumioRemoveBrowseSources('zvuk');
 
   defer.resolve({});
   return defer.promise;
