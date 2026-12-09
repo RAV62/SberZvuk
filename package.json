@@ -1,6 +1,6 @@
 {
   "name": "zvuk",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "Zvuk (Sber) music service plugin for Volumio",
   "main": "index.js",
   "scripts": {
