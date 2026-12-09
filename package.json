@@ -1,0 +1,19 @@
+{
+  "name": "zvuk",
+  "version": "1.0.0",
+  "description": "Стриминг музыки из Звук (zvuk.com) для Volumio",
+  "main": "index.js",
+  "author": "ваше_имя",
+  "license": "MIT",
+  "volumio_info": {
+    "prettyName": "Звук",
+    "plugin_type": "music_service",
+    "plugin_name": "zvuk",
+    "icon": "fa-music",
+    "boot_priority": "extra",
+    "categories": [
+      "music-service"
+    ]
+  },
+  "dependencies": {}
+}

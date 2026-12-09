@@ -1,0 +1,10 @@
+{
+  "token": {
+    "type": "string",
+    "value": ""
+  },
+  "quality": {
+    "type": "string",
+    "value": "high"
+  }
+}
