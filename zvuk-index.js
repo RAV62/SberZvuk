@@ -30,6 +30,9 @@ const QUALITY_FALLBACK = {
 // Хосты REST-эндпоинта потока; пробуем по очереди
 const STREAM_HOSTS = ['https://zvuk.com', 'https://api.zvuk.com'];
 
+// v0.0.12: подборки по умолчанию (id можно пополнять в настройках плагина)
+const DEFAULT_CURATED = 'https://zvuk.com/playlist/1124972\nhttps://zvuk.com/playlist/7858021';
+
 function Zvuk(context) {
   var self = this;
 
@@ -43,6 +46,8 @@ function Zvuk(context) {
   // Кэш метаданных по id трека — для getState и ссылка → трек
   self._metaCache = {};
   self._streamToTrack = {};
+  // v0.0.12: откуда открыт плейлист (Подборки/Мой поток/Плейлисты) — для prev
+  self._plParents = {};
 }
 
 Zvuk.prototype.getConfigurationFiles = function () {
@@ -168,6 +173,31 @@ Zvuk.prototype.getUIConfig = function () {
             ]
           });
         }
+        // v0.0.12: секция «Подборки»
+        var hasCurated = sections.some(function (s) { return s && s.id === 'zvuk_curated'; });
+        if (!hasCurated) {
+          uiconf.sections.push({
+            id: 'zvuk_curated',
+            label: 'Подборки',
+            description: 'Ссылки на плейлисты для ветки «Подборки», каждая с новой строки. Пример: zvuk.com/playlist/7858021',
+            content: [
+              {
+                id: 'curated',
+                type: 'textbox',
+                element: 'textbox',
+                label: 'Ссылки на подборки',
+                value: self.config.get('curated') || DEFAULT_CURATED
+              },
+              {
+                id: 'saveCurated',
+                type: 'button',
+                element: 'button',
+                label: 'Сохранить подборки',
+                onClick: { type: 'plugin', endpoint: 'music_service/zvuk', method: 'saveOptions' }
+              }
+            ]
+          });
+        }
       } catch (e) {
         self.logger.error('ZVUK: uiconf decorate failed: ' + e);
       }
@@ -200,6 +230,9 @@ Zvuk.prototype.saveOptions = function (data) {
       // Совместимость со старыми настройками: low = mid
       if (q === 'low') { q = 'mid'; }
       self.config.set('quality', q);
+    }
+    if (data && data.curated !== undefined) {
+      self.config.set('curated', String(data.curated || ''));
     }
     self.token = self.config.get('token') || null;
     self.logger.info('ZVUK: options saved, token set: ' + (self.token ? 'yes' : 'no') +
@@ -528,6 +561,141 @@ Zvuk.prototype._getPlaylistTracks = function (playlistId) {
     });
 };
 
+// ---------- Подборки и Мой поток (v0.0.12) ----------
+
+// Прямая ссылка zvuk.com → service-ссылка плагина
+Zvuk.prototype._webLinkToZvukUri = function (uri) {
+  if (typeof uri !== 'string') { return null; }
+  var m = uri.match(/^(https?:\/\/)?(www\.)?zvuk\.com\/(playlist|track)\/(\d+)/i);
+  if (!m) { return null; }
+  return 'zvuk/' + m[3] + '/' + m[4];
+};
+
+// Список id подборок из настроек
+Zvuk.prototype._curatedIds = function () {
+  var self = this;
+  var raw = String(self.config.get('curated') || DEFAULT_CURATED);
+  var ids = [];
+  raw.split(/\r?\n/).forEach(function (line) {
+    var m = line.match(/zvuk\.com\/playlist\/(\d+)/) || line.match(/^\s*(\d{4,})\s*$/);
+    if (m && ids.indexOf(m[1]) === -1) { ids.push(m[1]); }
+  });
+  return ids;
+};
+
+Zvuk.prototype._getCuratedPlaylists = function () {
+  var self = this;
+  var ids = self._curatedIds();
+  if (!ids.length) {
+    return libQ.resolve([{
+      service: 'zvuk', type: 'item-no-action',
+      title: 'Подборки не заданы — добавьте ссылки в настройках плагина',
+      icon: 'fa fa-info-circle', uri: ''
+    }]);
+  }
+  return self._gql(Q_PLAYLIST, 'getPlaylists', { ids: ids })
+    .then(function (data) {
+      var list = (data.getPlaylists || []).filter(function (p) { return p && p.title; });
+      if (!list.length) { throw new Error('Звук не вернул подборки'); }
+      return list.map(function (p) {
+        self._plParents[String(p.id)] = 'zvuk/curated';
+        return {
+          service: 'zvuk', type: 'folder', title: p.title,
+          albumart: cover(p), icon: cover(p) ? undefined : 'fa fa-list',
+          uri: 'zvuk/playlist/' + p.id
+        };
+      });
+    });
+};
+
+// Пробный GET: всегда resolve, статус и тело — в лог
+Zvuk.prototype._restProbe = function (url) {
+  var self = this;
+  var defer = libQ.defer();
+  var req = https.request(url, {
+    method: 'GET',
+    headers: {
+      'X-Auth-Token': self.token || '',
+      'Accept': 'application/json, text/plain, */*',
+      'Referer': 'https://zvuk.com/',
+      'User-Agent': UA
+    }
+  }, function (res) {
+    var chunks = [];
+    res.on('data', function (c) { chunks.push(c); });
+    res.on('end', function () {
+      defer.resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') });
+    });
+  });
+  req.on('error', function (e) { defer.resolve({ status: 0, body: String(e) }); });
+  req.setTimeout(10000, function () { req.destroy(); defer.resolve({ status: 0, body: 'timeout' }); });
+  req.end();
+  return defer.promise;
+};
+
+// Сбор id плейлистов из произвольного JSON
+Zvuk.prototype._collectPlaylistIds = function (obj, limit) {
+  var out = [];
+  var seen = {};
+  var walk = function (node, depth) {
+    if (out.length >= limit || depth > 6 || node === null || typeof node !== 'object') { return; }
+    if (Array.isArray(node)) {
+      node.forEach(function (x) { walk(x, depth + 1); });
+      return;
+    }
+    var idv = node.id;
+    if (typeof idv === 'number' || /^\d+$/.test(String(idv || ''))) {
+      var s = String(idv);
+      if (!seen[s] && s.length >= 4) { seen[s] = true; out.push(s); }
+    }
+    Object.keys(node).forEach(function (k) { walk(node[k], depth + 1); });
+  };
+  walk(obj, 0);
+  return out;
+};
+
+// «Мой поток»: пробуем REST-адреса синтезированных плейлистов Звука
+Zvuk.prototype._getMyWave = function () {
+  var self = this;
+  var defer = libQ.defer();
+  var paths = ['/api/tiny/synthesis/playlists', '/api/tiny/synthesis-playlists', '/api/tiny/feed'];
+  var runNext = function (i) {
+    if (i >= paths.length) {
+      defer.reject(new Error('Поток: пробные адреса не ответили (подробности в логе)'));
+      return;
+    }
+    var url = 'https://zvuk.com' + paths[i];
+    self.logger.info('ZVUK: wave probe ' + url);
+    self._restProbe(url).then(function (r) {
+      self.logger.info('ZVUK: wave probe status ' + r.status + ' body: ' + String(r.body).slice(0, 400));
+      if (r.status !== 200) { runNext(i + 1); return; }
+      var data;
+      try { data = JSON.parse(r.body); } catch (e) { runNext(i + 1); return; }
+      var ids = self._collectPlaylistIds(data, 10);
+      self.logger.info('ZVUK: wave probe found ids: ' + ids.join(','));
+      if (!ids.length) { runNext(i + 1); return; }
+      self._gql(Q_PLAYLIST, 'getPlaylists', { ids: ids })
+        .then(function (gdata) {
+          var list = (gdata.getPlaylists || [])
+            .filter(function (p) { return p && p.title && p.tracks && p.tracks.length; });
+          if (!list.length) { runNext(i + 1); return; }
+          var items = list.map(function (p) {
+            self._plParents[String(p.id)] = 'zvuk/wave';
+            return {
+              service: 'zvuk', type: 'folder', title: p.title,
+              albumart: cover(p), icon: cover(p) ? undefined : 'fa fa-list',
+              uri: 'zvuk/playlist/' + p.id
+            };
+          });
+          defer.resolve(items);
+        })
+        .fail(function (e) { self.logger.error('ZVUK: wave ids fetch failed: ' + e); runNext(i + 1); });
+    });
+  };
+  runNext(0);
+  return defer.promise;
+};
+
 // ---------- Воспроизведение ----------
 
 // id трека из service-ссылки
@@ -552,6 +720,13 @@ Zvuk.prototype.explodeUri = function (uri) {
   var defer = libQ.defer();
 
   self.logger.info('ZVUK: explodeUri ' + uri);
+
+  // v0.0.12: прямые ссылки zvuk.com/playlist/<id> и zvuk.com/track/<id>
+  var web = self._webLinkToZvukUri(uri);
+  if (web) {
+    self.logger.info('ZVUK: web link normalized to ' + web);
+    uri = web;
+  }
 
   if (self._trackIdFromUri(uri)) {
     var tid = self._trackIdFromUri(uri);
@@ -772,6 +947,20 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 title: 'Избранное',
                 icon: 'fa fa-heart',
                 uri: 'zvuk/favorites'
+              },
+              {
+                service: 'zvuk',
+                type: 'item-no-action',
+                title: 'Подборки',
+                icon: 'fa fa-star',
+                uri: 'zvuk/curated'
+              },
+              {
+                service: 'zvuk',
+                type: 'item-no-action',
+                title: 'Мой поток',
+                icon: 'fa fa-rss',
+                uri: 'zvuk/wave'
               }
             ]
           }
@@ -817,6 +1006,44 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
           }
         });
       });
+  } else if (uri === 'zvuk/curated') {
+    self._getCuratedPlaylists()
+      .then(function (items) {
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Подборки', availableListViews: ['grid', 'list'], items: items }]
+          }
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: curated failed: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else if (uri === 'zvuk/wave') {
+    self._getMyWave()
+      .then(function (items) {
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Мой поток', availableListViews: ['list'], items: items }]
+          }
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: wave failed: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
   } else if (uri.indexOf('zvuk/playlist/') === 0) {
     var plId = uri.replace('zvuk/playlist/', '');
     self._getPlaylistTracks(plId)
@@ -824,7 +1051,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
         items.forEach(function (i) { self._rememberMeta(i); });
         defer.resolve({
           navigation: {
-            prev: { uri: 'zvuk/playlists' },
+            prev: { uri: self._plParents[plId] || 'zvuk/playlists' },
             lists: [{ title: 'Плейлист', availableListViews: ['list'], items: items }]
           }
         });
@@ -833,7 +1060,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
         self.logger.error('ZVUK: playlist ' + plId + ' failed: ' + e);
         defer.resolve({
           navigation: {
-            prev: { uri: 'zvuk/playlists' },
+            prev: { uri: self._plParents[plId] || 'zvuk/playlists' },
             lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
           }
         });
