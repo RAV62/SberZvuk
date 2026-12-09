@@ -17,6 +17,10 @@ const Q_TRACKS = 'query getTracks($ids: [ID!]!) { getTracks(ids: $ids) { id titl
 const Q_COLLECTION_PLAYLISTS = 'query getCollection { collection { playlists { id title duration image { src } } } }';
 const Q_PLAYLIST = 'query getPlaylists($ids: [ID!]!) { getPlaylists(ids: $ids) { id title duration image { src } tracks { id title duration artists { id title image { src } } release { id title image { src } } } } }';
 // Фолбэк-запрос прямых ссылок на поток через GraphQL (качества mid/high/flac)
+// v0.0.14: синтезированные плейлисты (персональный поток «Мой поток»);
+// сервер сам собирает их по истории прослушиваний
+const Q_SYNTH = 'query getSynthesis($ids: [ID!]!) { synthesisPlaylist(ids: $ids) { id tracks { id } } }';
+const SYNTH_IDS = ['1', '2', '3', '4', '5', '6'];
 const Q_STREAM = 'query getMedia($ids: [ID!]!) { getTracks(ids: $ids) { id stream { mid high flac } } }';
 
 // Качества Звука: mid — 128 kbps, high — 320 kbps, flac — по подписке.
@@ -561,7 +565,7 @@ Zvuk.prototype._getPlaylistTracks = function (playlistId) {
     });
 };
 
-// ---------- Подборки и Мой поток (v0.0.12) ----------
+// ---------- Подборки и Мой поток (v0.0.14) ----------
 
 // Прямая ссылка zvuk.com → service-ссылка плагина
 Zvuk.prototype._webLinkToZvukUri = function (uri) {
@@ -608,92 +612,42 @@ Zvuk.prototype._getCuratedPlaylists = function () {
     });
 };
 
-// Пробный GET: всегда resolve, статус и тело — в лог
-Zvuk.prototype._restProbe = function (url) {
+// Треки синтезированного плейлиста (v0.0.14): synthesisPlaylist отдаёт id треков,
+// метаданные добираем пакетным запросом getTracks
+Zvuk.prototype._getSynthTracks = function (synthId) {
   var self = this;
-  var defer = libQ.defer();
-  var req = https.request(url, {
-    method: 'GET',
-    headers: {
-      'X-Auth-Token': self.token || '',
-      'Accept': 'application/json, text/plain, */*',
-      'Referer': 'https://zvuk.com/',
-      'User-Agent': UA
-    }
-  }, function (res) {
-    var chunks = [];
-    res.on('data', function (c) { chunks.push(c); });
-    res.on('end', function () {
-      defer.resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') });
+  return self._gql(Q_SYNTH, 'getSynthesis', { ids: [String(synthId)] })
+    .then(function (data) {
+      var list = data.synthesisPlaylist || [];
+      var p = list[0] || {};
+      var ids = ((p.tracks || [])
+        .map(function (t) { return (t && t.id !== null && t.id !== undefined) ? String(t.id) : null; })
+        .filter(function (x) { return x; }));
+      if (!ids.length) { return []; }
+      return self._getTracksMeta(ids);
     });
-  });
-  req.on('error', function (e) { defer.resolve({ status: 0, body: String(e) }); });
-  req.setTimeout(10000, function () { req.destroy(); defer.resolve({ status: 0, body: 'timeout' }); });
-  req.end();
-  return defer.promise;
 };
 
-// Сбор id плейлистов из произвольного JSON
-Zvuk.prototype._collectPlaylistIds = function (obj, limit) {
-  var out = [];
-  var seen = {};
-  var walk = function (node, depth) {
-    if (out.length >= limit || depth > 6 || node === null || typeof node !== 'object') { return; }
-    if (Array.isArray(node)) {
-      node.forEach(function (x) { walk(x, depth + 1); });
-      return;
-    }
-    var idv = node.id;
-    if (typeof idv === 'number' || /^\d+$/.test(String(idv || ''))) {
-      var s = String(idv);
-      if (!seen[s] && s.length >= 4) { seen[s] = true; out.push(s); }
-    }
-    Object.keys(node).forEach(function (k) { walk(node[k], depth + 1); });
-  };
-  walk(obj, 0);
-  return out;
-};
-
-// «Мой поток»: пробуем REST-адреса синтезированных плейлистов Звука
+// «Мой поток» (v0.0.14): GraphQL synthesisPlaylist. Сервер возвращает список
+// синтезированных плейлистов — персональные потоки пользователя.
 Zvuk.prototype._getMyWave = function () {
   var self = this;
-  var defer = libQ.defer();
-  var paths = ['/api/tiny/synthesis/playlists', '/api/tiny/synthesis-playlists', '/api/tiny/feed'];
-  var runNext = function (i) {
-    if (i >= paths.length) {
-      defer.reject(new Error('Поток: пробные адреса не ответили (подробности в логе)'));
-      return;
-    }
-    var url = 'https://zvuk.com' + paths[i];
-    self.logger.info('ZVUK: wave probe ' + url);
-    self._restProbe(url).then(function (r) {
-      self.logger.info('ZVUK: wave probe status ' + r.status + ' body: ' + String(r.body).slice(0, 400));
-      if (r.status !== 200) { runNext(i + 1); return; }
-      var data;
-      try { data = JSON.parse(r.body); } catch (e) { runNext(i + 1); return; }
-      var ids = self._collectPlaylistIds(data, 10);
-      self.logger.info('ZVUK: wave probe found ids: ' + ids.join(','));
-      if (!ids.length) { runNext(i + 1); return; }
-      self._gql(Q_PLAYLIST, 'getPlaylists', { ids: ids })
-        .then(function (gdata) {
-          var list = (gdata.getPlaylists || [])
-            .filter(function (p) { return p && p.title && p.tracks && p.tracks.length; });
-          if (!list.length) { runNext(i + 1); return; }
-          var items = list.map(function (p) {
-            self._plParents[String(p.id)] = 'zvuk/wave';
-            return {
-              service: 'zvuk', type: 'folder', title: p.title,
-              albumart: cover(p), icon: cover(p) ? undefined : 'fa fa-list',
-              uri: 'zvuk/playlist/' + p.id
-            };
-          });
-          defer.resolve(items);
-        })
-        .fail(function (e) { self.logger.error('ZVUK: wave ids fetch failed: ' + e); runNext(i + 1); });
+  return self._gql(Q_SYNTH, 'getSynthesis', { ids: SYNTH_IDS })
+    .then(function (data) {
+      var list = (data.synthesisPlaylist || [])
+        .filter(function (p) {
+          return p && p.id !== null && p.id !== undefined && p.tracks && p.tracks.length;
+        });
+      if (!list.length) { throw new Error('Звук не вернул персональные потоки'); }
+      return list.map(function (p, i) {
+        return {
+          service: 'zvuk', type: 'folder',
+          title: list.length === 1 ? 'Мой поток' : ('Поток ' + (i + 1)),
+          icon: 'fa fa-rss',
+          uri: 'zvuk/synth/' + String(p.id)
+        };
+      });
     });
-  };
-  runNext(0);
-  return defer.promise;
 };
 
 // ---------- Воспроизведение ----------
@@ -743,6 +697,13 @@ Zvuk.prototype.explodeUri = function (uri) {
     }
   } else if (uri === 'zvuk/favorites') {
     self._getLikedTracks()
+      .then(function (items) {
+        items.forEach(function (i) { self._rememberMeta(i); });
+        defer.resolve(items);
+      })
+      .fail(function (e) { defer.reject(e); });
+  } else if (uri.indexOf('zvuk/synth/') === 0) {
+    self._getSynthTracks(uri.replace('zvuk/synth/', ''))
       .then(function (items) {
         items.forEach(function (i) { self._rememberMeta(i); });
         defer.resolve(items);
@@ -1040,6 +1001,27 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
         defer.resolve({
           navigation: {
             prev: { uri: 'zvuk' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else if (uri.indexOf('zvuk/synth/') === 0) {
+    var synthId = uri.replace('zvuk/synth/', '');
+    self._getSynthTracks(synthId)
+      .then(function (items) {
+        items.forEach(function (i) { self._rememberMeta(i); });
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk/wave' },
+            lists: [{ title: 'Мой поток', availableListViews: ['list'], items: items }]
+          }
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: synth ' + synthId + ' failed: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk/wave' },
             lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
           }
         });
