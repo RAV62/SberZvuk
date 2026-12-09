@@ -1,33 +1,15 @@
 {
   "name": "zvuk",
   "version": "0.0.5",
-  "description": "Zvuk (Sber) music service plugin for Volumio",
+  "description": "Звук music service for Volumio",
   "main": "index.js",
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
-  },
-  "keywords": [
-    "volumio",
-    "plugin",
-    "music",
-    "zvuk"
-  ],
-  "author": "RAV62",
+  "author": "you",
   "license": "MIT",
-  "volumio_info": {
-    "prettyName": "Zvuk",
-    "icon": "fa-music",
+  "volumio": {
+    "type": "music_service",
     "plugin_type": "music_service",
-    "architectures": [
-      "armhf",
-      "aarch64",
-      "amd64"
-    ],
-    "details": "Zvuk music service for Volumio",
-    "changelog": "libQ promises, UIConfig, encoding fixes"
-  },
-  "dependencies": {
-    "kew": "*",
-    "v-conf": "*"
+    "icon": "zvuk.png",
+    "verbosity": 1,
+    "version": "0.0.5"
   }
 }
