@@ -23,6 +23,14 @@ const Q_STREAM = 'query getMedia($ids: [ID!]!) { getTracks(ids: $ids) { id strea
 const Q_SYNTH = 'query getSynth($ids: [ID!]!) { synthesisPlaylist(ids: $ids) { id tracks { id } } }';
 const SYNTH_IDS = ['1', '2', '3', '4', '5', '6'];
 
+// v0.0.20: исполнители — подписки из коллекции, релизы артиста, треки релиза.
+// Полные запросы с обложками и фолбэки без них (на случай, если поле не принято схемой)
+const Q_COLLECTION_ARTISTS = 'query getCollectionArtists { collection { artists { id title image { src } } } }';
+const Q_COLLECTION_ARTISTS_MIN = 'query getCollectionArtists { collection { artists { id title } } }';
+const Q_ARTIST = 'query getArtist($ids: [ID!]!) { getArtists(ids: $ids) { id title releases { id title image { src } } } }';
+const Q_ARTIST_MIN = 'query getArtist($ids: [ID!]!) { getArtists(ids: $ids) { id title releases { id title } } }';
+const Q_RELEASE = 'query getRelease($ids: [ID!]!) { getReleases(ids: $ids) { id title tracks { id } } }';
+
 // Качества Звука: mid — 128 kbps, high — 320 kbps, flac — по подписке.
 // Цепочка деградации: если качество недоступно, пробуем следующее по списку.
 const QUALITY_FALLBACK = {
@@ -49,6 +57,10 @@ function Zvuk(context) {
   self._streamToTrack = {};
   // Откуда открыт плейлист (Мой поток/Плейлисты) — для prev
   self._plParents = {};
+  // v0.0.20: prev для релизов (релиз → свой артист) и кэш списка артистов (TTL 5 мин)
+  self._releaseParents = {};
+  self._artistsCache = null;
+  self._artistsCacheTime = 0;
 }
 
 Zvuk.prototype.getConfigurationFiles = function () {
@@ -534,6 +546,63 @@ Zvuk.prototype._getPlaylistTracks = function (playlistId) {
     });
 };
 
+// ---------- Исполнители (v0.0.20) ----------
+
+// Список подписок из коллекции; кэш на 5 минут, сбрасывается при перезапуске
+Zvuk.prototype._getCollectionArtists = function () {
+  var self = this;
+  var now = Date.now();
+  if (self._artistsCache && (now - self._artistsCacheTime) < 300000) {
+    return libQ.resolve(self._artistsCache);
+  }
+  function remember(list) {
+    self._artistsCache = list;
+    self._artistsCacheTime = now;
+    return list;
+  }
+  return self._gql(Q_COLLECTION_ARTISTS, 'getCollectionArtists', {})
+    .then(function (data) {
+      return remember(((data.collection || {}).artists) || []);
+    })
+    .fail(function (e) {
+      self.logger.info('ZVUK: collection artists (full) failed, trying minimal: ' + e);
+      return self._gql(Q_COLLECTION_ARTISTS_MIN, 'getCollectionArtists', {})
+        .then(function (data) {
+          return remember(((data.collection || {}).artists) || []);
+        });
+    });
+};
+
+// Релизы артиста; полный запрос с обложками и фолбэк без них
+Zvuk.prototype._getArtistReleases = function (artistId) {
+  var self = this;
+  function pick(data) {
+    var a = (data.getArtists || [])[0];
+    if (!a) { throw new Error('Звук: артист не найден'); }
+    return a;
+  }
+  return self._gql(Q_ARTIST, 'getArtist', { ids: [String(artistId)] })
+    .then(pick)
+    .fail(function (e) {
+      self.logger.info('ZVUK: artist releases (full) failed, trying minimal: ' + e);
+      return self._gql(Q_ARTIST_MIN, 'getArtist', { ids: [String(artistId)] }).then(pick);
+    });
+};
+
+// Треки релиза: только id — метаданные добирает пакетный _getTracksMeta
+Zvuk.prototype._getReleaseTracks = function (releaseId) {
+  var self = this;
+  return self._gql(Q_RELEASE, 'getRelease', { ids: [String(releaseId)] })
+    .then(function (data) {
+      var r = (data.getReleases || [])[0];
+      if (!r) { throw new Error('Звук: релиз не найден'); }
+      var tids = (r.tracks || [])
+        .map(function (t) { return (t && t.id !== undefined) ? String(t.id) : null; })
+        .filter(function (x) { return x; });
+      return { release: r, trackIds: tids };
+    });
+};
+
 // ---------- Синтез-потоки (v0.0.15) ----------
 
 // Прямая ссылка zvuk.com → service-ссылка плагина
@@ -644,6 +713,17 @@ Zvuk.prototype.explodeUri = function (uri) {
       .fail(function (e) { defer.reject(e); });
   } else if (uri.indexOf('zvuk/synth/') === 0) {
     self._getSynthTracks(uri.replace('zvuk/synth/', ''))
+      .then(function (items) {
+        items.forEach(function (i) { self._rememberMeta(i); });
+        defer.resolve(items);
+      })
+      .fail(function (e) { defer.reject(e); });
+  } else if (uri.indexOf('zvuk/release/') === 0) {
+    // v0.0.20: воспроизведение релиза целиком — через штатную очередь Volumio
+    self._getReleaseTracks(uri.replace('zvuk/release/', ''))
+      .then(function (res) {
+        return self._getTracksMeta(res.trackIds);
+      })
       .then(function (items) {
         items.forEach(function (i) { self._rememberMeta(i); });
         defer.resolve(items);
@@ -845,6 +925,13 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
               {
                 service: 'zvuk',
                 type: 'item-no-action',
+                title: 'Исполнители',
+                icon: 'fa fa-user',
+                uri: 'zvuk/artists'
+              },
+              {
+                service: 'zvuk',
+                type: 'item-no-action',
                 title: 'Мой поток',
                 icon: 'fa fa-rss',
                 uri: 'zvuk/wave'
@@ -958,6 +1045,113 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
         defer.resolve({
           navigation: {
             prev: { uri: 'zvuk/wave' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else if (uri === 'zvuk/artists') {
+    // v0.0.20: подписки на артистов из коллекции Звука
+    self._getCollectionArtists()
+      .then(function (list) {
+        var items = list
+          .filter(function (a) { return a && a.id !== undefined && a.title; })
+          .map(function (a) {
+            var art = cover(a);
+            return {
+              service: 'zvuk',
+              type: 'folder',
+              title: a.title,
+              albumart: art,
+              icon: art ? undefined : 'fa fa-user',
+              uri: 'zvuk/artist/' + a.id
+            };
+          });
+        if (!items.length) {
+          items = [{
+            service: 'zvuk', type: 'item-no-action',
+            title: 'Подписок пока нет',
+            subtitle: 'Нажмите «Подписаться» на странице артиста в приложении Звука — он появится здесь',
+            icon: 'fa fa-user-o', uri: ''
+          }];
+        }
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Исполнители', availableListViews: ['grid', 'list'], items: items }]
+          }
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: artists failed: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else if (uri.indexOf('zvuk/artist/') === 0) {
+    // v0.0.20: релизы артиста; prev ведёт на список «Исполнители»
+    var artId = uri.replace('zvuk/artist/', '');
+    self._getArtistReleases(artId)
+      .then(function (a) {
+        var items = (a.releases || [])
+          .filter(function (r) { return r && r.id !== undefined; })
+          .map(function (r) {
+            // запоминаем родителя для честной кнопки «назад» у релиза
+            self._releaseParents[String(r.id)] = String(artId);
+            var art = cover(r);
+            return {
+              service: 'zvuk',
+              type: 'folder',
+              title: r.title || 'Релиз ' + r.id,
+              albumart: art,
+              icon: art ? undefined : 'fa fa-compact-disc',
+              uri: 'zvuk/release/' + r.id
+            };
+          });
+        if (!items.length) {
+          items = [{
+            service: 'zvuk', type: 'item-no-action',
+            title: 'Релизов пока нет', icon: 'fa fa-info-circle', uri: ''
+          }];
+        }
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk/artists' },
+            lists: [{ title: a.title || 'Артист', availableListViews: ['grid', 'list'], items: items }]
+          }
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: artist ' + artId + ' failed: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk/artists' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else if (uri.indexOf('zvuk/release/') === 0) {
+    // v0.0.20: треки релиза через пакетный _getTracksMeta — с обложками и метаданными
+    var relId = uri.replace('zvuk/release/', '');
+    self._getReleaseTracks(relId)
+      .then(function (res) {
+        return self._getTracksMeta(res.trackIds).then(function (items) {
+          items.forEach(function (i) { self._rememberMeta(i); });
+          defer.resolve({
+            navigation: {
+              prev: { uri: self._releaseParents[String(relId)] || 'zvuk/artists' },
+              lists: [{ title: res.release.title || 'Релиз', availableListViews: ['list'], items: items }]
+            }
+          });
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: release ' + relId + ' failed: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: self._releaseParents[String(relId)] || 'zvuk/artists' },
             lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
           }
         });
