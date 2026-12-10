@@ -474,9 +474,35 @@ function cover(node) {
   return src;
 }
 
+// v0.0.27: лечение «кракозябр» в метаданных аудиокниг (у части каталога Звука
+// русские строки приходят перекодированными: байты CP1251, прочитанные как Latin-1).
+// Кандидат — строка целиком из символов до U+00FF; если после обратного
+// декодирования появился кириллический текст, меняем на него.
+// Корректные строки не трогаются: в них есть символы выше Latin-1 либо нет кириллицы.
+var _CP1251_HI = 'АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдежзийклмнопрстуфхцчшщъыьэюя';
+var _CP1251_SPECIAL = { 0xA8: 'Ё', 0xB8: 'ё', 0xB9: '№', 0xAB: '«', 0xBB: '»',
+  0x85: '…', 0x91: '\u2018', 0x92: '\u2019', 0x93: '\u201C', 0x94: '\u201D', 0x96: '\u2013', 0x97: '\u2014' };
+function fixMojibake(s) {
+  if (typeof s !== 'string' || !s) { return s; }
+  for (var i = 0; i < s.length; i++) {
+    if (s.charCodeAt(i) > 255) { return s; } // есть символы выше Latin-1 — строка корректна
+  }
+  var out = '';
+  for (var j = 0; j < s.length; j++) {
+    var b = s.charCodeAt(j);
+    out += (b < 0x80) ? s.charAt(j) : (b >= 0xC0 ? _CP1251_HI.charAt(b - 0xC0) : (_CP1251_SPECIAL[b] || s.charAt(j)));
+  }
+  var cyr = 0;
+  for (var k = 0; k < out.length; k++) {
+    var cc = out.charCodeAt(k);
+    if (cc >= 0x400 && cc <= 0x4FF) { cyr++; }
+  }
+  return cyr >= 3 ? out : s;
+}
+
 function artistsStr(node) {
   var names = ((node || {}).artists || [])
-    .map(function (a) { return a.title || ''; })
+    .map(function (a) { return fixMojibake(a.title) || ''; })
     .filter(function (t) { return t; });
   return names.join(', ');
 }
@@ -494,10 +520,10 @@ function trackToItem(t) {
   return {
     service: 'zvuk',
     type: 'song',
-    title: t.title,
-    name: t.title,
-    artist: artistsStr(t),
-    album: rel.title || '',
+    title: fixMojibake(t.title),
+    name: fixMojibake(t.title),
+    artist: fixMojibake(artistsStr(t)),
+    album: fixMojibake(rel.title || ''),
     albumart: art,
     icon: art ? undefined : 'fa fa-music',
     uri: 'zvuk/track/' + t.id,
@@ -864,11 +890,11 @@ Zvuk.prototype.explodeUri = function (uri) {
         var dash = nm.indexOf(' - ');
         defer.resolve([{
           service: 'zvuk',
-          type: 'radio',
+          type: 'song',
           title: dash > 0 ? nm.slice(0, dash) : nm,
           artist: dash > 0 ? nm.slice(dash + 3) : 'Радио',
           albumart: st.image && st.image.src ? st.image.src : undefined,
-          icon: (st.image && st.image.src) ? undefined : 'fa fa-broadcast-tower',
+          icon: (st.image && st.image.src) ? undefined : 'fa fa-bullhorn',
           uri: uri
         }]);
       })
@@ -1170,9 +1196,9 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
               },
               {
                 service: 'zvuk',
-                type: 'item-no-action',
+                type: 'folder',
                 title: 'Радио',
-                icon: 'fa fa-broadcast-tower',
+                icon: 'fa fa-bullhorn',
                 uri: 'zvuk/radio'
               },
               {
@@ -1496,7 +1522,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
           defer.resolve({
             navigation: {
               prev: { uri: 'zvuk/podcasts' },
-              lists: [{ title: res.title, availableListViews: ['list'], items: items }]
+              lists: [{ title: fixMojibake(res.title), availableListViews: ['list'], items: items }]
             }
           });
         });
@@ -1521,7 +1547,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
             return {
               service: 'zvuk',
               type: 'folder',
-              title: b.title,
+              title: fixMojibake(b.title),
               albumart: art,
               icon: art ? undefined : 'fa fa-book',
               uri: 'zvuk/book/' + b.id
@@ -1588,11 +1614,11 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
           var art = st.image && st.image.src ? st.image.src : undefined;
           return {
             service: 'zvuk',
-            type: 'radio',
+            type: 'song',
             title: title,
             artist: artist,
             albumart: art,
-            icon: art ? undefined : 'fa fa-broadcast-tower',
+            icon: art ? undefined : 'fa fa-bullhorn',
             uri: 'zvuk/radio/' + st.id
           };
         });
@@ -1601,7 +1627,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
             service: 'zvuk', type: 'item-no-action',
             title: 'Станции не загрузились',
             subtitle: 'Нажмите «Радио» ещё раз через минуту',
-            icon: 'fa fa-broadcast-tower', uri: ''
+            icon: 'fa fa-bullhorn', uri: ''
           }];
         }
         defer.resolve({
@@ -1791,8 +1817,22 @@ Zvuk.prototype.updateAndRestart = function () {
     var files = ['index.js', 'radio.js', 'radio_catalog_seed.json', 'package.json', 'UIConfig.json', 'i18n/strings_en.json', 'i18n/strings_ru.json'];
     var queue = files.slice();
     var fetched = [];
+    var aborted = false;
+
+    // v0.0.27: строгое обновление — все файлы обязательны. Один не скачался —
+    // обновление отменяется целиком: файлы пишутся только после того, как
+    // скачались все, поэтому установленная версия остаётся рабочей.
+    function abortUpdate(f, reason) {
+      if (aborted) { return; }
+      aborted = true;
+      queue = [];
+      self.logger.error('ZVUK: update aborted on required file ' + f + ': ' + reason);
+      self.commandRouter.pushToastMessage('error', 'Звук',
+        'Обновление не удалось: файл ' + f + ' не найден в репо. Установленная версия не изменена.');
+    }
 
     function nextOne() {
+      if (aborted) { return; }
       if (!queue.length) { self._applyUpdate(remoteVersion, fetched); return; }
       var f = queue.shift();
       self._githubRaw(f).then(function (body) {
@@ -1800,8 +1840,7 @@ Zvuk.prototype.updateAndRestart = function () {
         self.logger.info('ZVUK: update: fetched ' + f);
         nextOne();
       }).fail(function (e) {
-        self.logger.info('ZVUK: update: skip ' + f + ' (' + e.message + ')');
-        nextOne();
+        abortUpdate(f, e && e.message ? e.message : String(e));
       });
     }
     nextOne();
