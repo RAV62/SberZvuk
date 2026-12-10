@@ -30,6 +30,10 @@ const Q_COLLECTION_ARTISTS_MIN = 'query getCollectionArtists { collection { arti
 const Q_ARTIST = 'query getArtist($ids: [ID!]!) { getArtists(ids: $ids) { id title releases { id title image { src } } } }';
 const Q_ARTIST_MIN = 'query getArtist($ids: [ID!]!) { getArtists(ids: $ids) { id title releases { id title } } }';
 const Q_RELEASE = 'query getRelease($ids: [ID!]!) { getReleases(ids: $ids) { id title tracks { id } } }';
+// v0.0.22: альбомы (релизы) и подкасты из коллекции
+const Q_COLLECTION_RELEASES = 'query getCollectionReleases { collection { releases { id title image { src } } } }';
+const Q_COLLECTION_PODCASTS = 'query getCollectionPodcasts { collection { podcasts { id title image { src } } } }';
+const Q_PODCAST = 'query getPodcast($ids: [ID!]!) { getPodcasts(ids: $ids) { id title episodes { id } } }';
 
 // Качества Звука: mid — 128 kbps, high — 320 kbps, flac — по подписке.
 // Цепочка деградации: если качество недоступно, пробуем следующее по списку.
@@ -57,8 +61,7 @@ function Zvuk(context) {
   self._streamToTrack = {};
   // Откуда открыт плейлист (Мой поток/Плейлисты) — для prev
   self._plParents = {};
-  // v0.0.21: prev для релизов (релиз → свой артист); кэш списка артистов убран —
-  // подписки должны отражаться сразу после добавления на сайте
+  // v0.0.20: prev для релизов (релиз → свой артист)
   self._releaseParents = {};
 }
 
@@ -547,8 +550,7 @@ Zvuk.prototype._getPlaylistTracks = function (playlistId) {
 
 // ---------- Исполнители (v0.0.20) ----------
 
-// Список подписок из коллекции; v0.0.21: без кэша — каждый вход ходит в API,
-// чтобы новые подписки появлялись сразу
+// Список подписок из коллекции; кэш на 5 минут, сбрасывается при перезапуске
 Zvuk.prototype._getCollectionArtists = function () {
   var self = this;
   return self._gql(Q_COLLECTION_ARTISTS, 'getCollectionArtists', {})
@@ -591,6 +593,41 @@ Zvuk.prototype._getReleaseTracks = function (releaseId) {
         .map(function (t) { return (t && t.id !== undefined) ? String(t.id) : null; })
         .filter(function (x) { return x; });
       return { release: r, trackIds: tids };
+    });
+};
+
+// ---------- Коллекция: альбомы и подкасты (v0.0.22) ----------
+
+// Список альбомов (релизов) из коллекции
+Zvuk.prototype._getCollectionReleases = function () {
+  var self = this;
+  return self._gql(Q_COLLECTION_RELEASES, 'getCollectionReleases', {})
+    .then(function (data) {
+      return ((data.collection || {}).releases) || [];
+    });
+};
+
+// Список подкастов из коллекции
+Zvuk.prototype._getCollectionPodcasts = function () {
+  var self = this;
+  return self._gql(Q_COLLECTION_PODCASTS, 'getCollectionPodcasts', {})
+    .then(function (data) {
+      return ((data.collection || {}).podcasts) || [];
+    });
+};
+
+// Эпизоды подкаста: только id — метаданные добирает пакетный _getTracksMeta
+// (эпизоды подкастов у Звука опознаются как треки — подтверждено разведкой)
+Zvuk.prototype._getPodcastEpisodes = function (podcastId) {
+  var self = this;
+  return self._gql(Q_PODCAST, 'getPodcast', { ids: [String(podcastId)] })
+    .then(function (data) {
+      var p = (data.getPodcasts || [])[0];
+      if (!p) { throw new Error('Звук: подкаст не найден'); }
+      var eids = (p.episodes || [])
+        .map(function (e) { return (e && e.id !== undefined) ? String(e.id) : null; })
+        .filter(function (x) { return x; });
+      return { podcast: p, episodeIds: eids };
     });
 };
 
@@ -714,6 +751,17 @@ Zvuk.prototype.explodeUri = function (uri) {
     self._getReleaseTracks(uri.replace('zvuk/release/', ''))
       .then(function (res) {
         return self._getTracksMeta(res.trackIds);
+      })
+      .then(function (items) {
+        items.forEach(function (i) { self._rememberMeta(i); });
+        defer.resolve(items);
+      })
+      .fail(function (e) { defer.reject(e); });
+  } else if (uri.indexOf('zvuk/podcast/') === 0) {
+    // v0.0.22: воспроизведение подкаста целиком — эпизоды как треки
+    self._getPodcastEpisodes(uri.replace('zvuk/podcast/', ''))
+      .then(function (res) {
+        return self._getTracksMeta(res.episodeIds);
       })
       .then(function (items) {
         items.forEach(function (i) { self._rememberMeta(i); });
@@ -919,6 +967,20 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 title: 'Исполнители',
                 icon: 'fa fa-user',
                 uri: 'zvuk/artists'
+              },
+              {
+                service: 'zvuk',
+                type: 'item-no-action',
+                title: 'Альбомы',
+                icon: 'fa fa-compact-disc',
+                uri: 'zvuk/albums'
+              },
+              {
+                service: 'zvuk',
+                type: 'item-no-action',
+                title: 'Подкасты',
+                icon: 'fa fa-podcast',
+                uri: 'zvuk/podcasts'
               },
               {
                 service: 'zvuk',
@@ -1143,6 +1205,114 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
         defer.resolve({
           navigation: {
             prev: { uri: self._releaseParents[String(relId)] || 'zvuk/artists' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else if (uri === 'zvuk/albums') {
+    // v0.0.22: альбомы (релизы) из коллекции
+    self._getCollectionReleases()
+      .then(function (list) {
+        var items = list
+          .filter(function (r) { return r && r.id !== undefined; })
+          .map(function (r) {
+            // родитель релиза из этого списка — ветка «Альбомы»
+            self._releaseParents[String(r.id)] = 'zvuk/albums';
+            var art = cover(r);
+            return {
+              service: 'zvuk',
+              type: 'folder',
+              title: r.title || 'Релиз ' + r.id,
+              albumart: art,
+              icon: art ? undefined : 'fa fa-compact-disc',
+              uri: 'zvuk/release/' + r.id
+            };
+          });
+        if (!items.length) {
+          items = [{
+            service: 'zvuk', type: 'item-no-action',
+            title: 'Альбомов пока нет',
+            subtitle: 'Добавьте альбом в коллекцию на сайте или в приложении Звука',
+            icon: 'fa fa-info-circle', uri: ''
+          }];
+        }
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Альбомы', availableListViews: ['grid', 'list'], items: items }]
+          }
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: albums failed: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else if (uri === 'zvuk/podcasts') {
+    // v0.0.22: подписки на подкасты из коллекции Звука
+    self._getCollectionPodcasts()
+      .then(function (list) {
+        var items = list
+          .filter(function (p) { return p && p.id !== undefined && p.title; })
+          .map(function (p) {
+            var art = cover(p);
+            return {
+              service: 'zvuk',
+              type: 'folder',
+              title: p.title,
+              albumart: art,
+              icon: art ? undefined : 'fa fa-podcast',
+              uri: 'zvuk/podcast/' + p.id
+            };
+          });
+        if (!items.length) {
+          items = [{
+            service: 'zvuk', type: 'item-no-action',
+            title: 'Подписок пока нет',
+            subtitle: 'Нажмите «Подписаться» на странице подкаста в приложении Звука — он появится здесь',
+            icon: 'fa fa-podcast', uri: ''
+          }];
+        }
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Подкасты', availableListViews: ['grid', 'list'], items: items }]
+          }
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: podcasts failed: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else if (uri.indexOf('zvuk/podcast/') === 0) {
+    // v0.0.22: эпизоды подкаста через пакетный _getTracksMeta (эпизод = трек)
+    var podId = uri.replace('zvuk/podcast/', '');
+    self._getPodcastEpisodes(podId)
+      .then(function (res) {
+        return self._getTracksMeta(res.episodeIds).then(function (items) {
+          items.forEach(function (i) { self._rememberMeta(i); });
+          defer.resolve({
+            navigation: {
+              prev: { uri: 'zvuk/podcasts' },
+              lists: [{ title: res.podcast.title || 'Подкаст', availableListViews: ['list'], items: items }]
+            }
+          });
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: podcast ' + podId + ' failed: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk/podcasts' },
             lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
           }
         });
