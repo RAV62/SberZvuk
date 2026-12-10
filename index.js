@@ -57,10 +57,9 @@ function Zvuk(context) {
   self._streamToTrack = {};
   // Откуда открыт плейлист (Мой поток/Плейлисты) — для prev
   self._plParents = {};
-  // v0.0.20: prev для релизов (релиз → свой артист) и кэш списка артистов (TTL 5 мин)
+  // v0.0.21: prev для релизов (релиз → свой артист); кэш списка артистов убран —
+  // подписки должны отражаться сразу после добавления на сайте
   self._releaseParents = {};
-  self._artistsCache = null;
-  self._artistsCacheTime = 0;
 }
 
 Zvuk.prototype.getConfigurationFiles = function () {
@@ -548,27 +547,19 @@ Zvuk.prototype._getPlaylistTracks = function (playlistId) {
 
 // ---------- Исполнители (v0.0.20) ----------
 
-// Список подписок из коллекции; кэш на 5 минут, сбрасывается при перезапуске
+// Список подписок из коллекции; v0.0.21: без кэша — каждый вход ходит в API,
+// чтобы новые подписки появлялись сразу
 Zvuk.prototype._getCollectionArtists = function () {
   var self = this;
-  var now = Date.now();
-  if (self._artistsCache && (now - self._artistsCacheTime) < 300000) {
-    return libQ.resolve(self._artistsCache);
-  }
-  function remember(list) {
-    self._artistsCache = list;
-    self._artistsCacheTime = now;
-    return list;
-  }
   return self._gql(Q_COLLECTION_ARTISTS, 'getCollectionArtists', {})
     .then(function (data) {
-      return remember(((data.collection || {}).artists) || []);
+      return ((data.collection || {}).artists) || [];
     })
     .fail(function (e) {
       self.logger.info('ZVUK: collection artists (full) failed, trying minimal: ' + e);
       return self._gql(Q_COLLECTION_ARTISTS_MIN, 'getCollectionArtists', {})
         .then(function (data) {
-          return remember(((data.collection || {}).artists) || []);
+          return ((data.collection || {}).artists) || [];
         });
     });
 };
