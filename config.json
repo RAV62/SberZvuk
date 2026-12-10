@@ -6,5 +6,9 @@
   "quality": {
     "type": "string",
     "value": "high"
+  },
+  "repo_url": {
+    "type": "string",
+    "value": "RAV62/SberZvuk"
   }
 }
