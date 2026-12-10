@@ -1,0 +1,86 @@
+[
+  {
+    "id": "1",
+    "name": "Европа Плюс - Россия",
+    "source": [
+      "https://hls-02-europaplus.emgsound.ru/11/playlist.m3u8"
+    ]
+  },
+  {
+    "id": "2",
+    "name": "Дорожное радио - Россия",
+    "source": [
+      "https://hls-01-dorognoe.emgsound.ru/15/playlist.m3u8"
+    ]
+  },
+  {
+    "id": "3",
+    "name": "Радио 7 - Россия",
+    "source": [
+      "https://hls-01-radio7.emgsound.ru/13/playlist.m3u8"
+    ]
+  },
+  {
+    "id": "4",
+    "name": "Ретро FM - Россия",
+    "source": [
+      "https://hls-01-retro.emgsound.ru/12/playlist.m3u8"
+    ]
+  },
+  {
+    "id": "5",
+    "name": "Новое Радио - Россия",
+    "source": [
+      "https://hls.newradio.ru/novoeradio/playlist.m3u8"
+    ]
+  },
+  {
+    "id": "6",
+    "name": "STUDIO 21 - Россия",
+    "source": [
+      "https://hls.studio21.ru/studio21/playlist.m3u8"
+    ]
+  },
+  {
+    "id": "7",
+    "name": "Авторадио - Россия",
+    "source": [
+      "https://hls-01-gpm.hostingradio.ru/avtoradio7/playlist.m3u8"
+    ]
+  },
+  {
+    "id": "11",
+    "name": "Юмор FM - Россия",
+    "source": [
+      "https://hls-01-gpm.hostingradio.ru/humorfm7/playlist.m3u8"
+    ]
+  },
+  {
+    "id": "13",
+    "name": "Comedy Radio - Россия",
+    "source": [
+      "https://hls-01-gpm.hostingradio.ru/comedyradio7/playlist.m3u8?format=ts"
+    ]
+  },
+  {
+    "id": "14",
+    "name": "Детское радио - Россия",
+    "source": [
+      "https://hls-01-gpm.hostingradio.ru/detifm7/playlist.m3u8?format=ts"
+    ]
+  },
+  {
+    "id": "15",
+    "name": "Love Radio - Россия",
+    "source": [
+      "http://83.69.207.67:9508/love_reg"
+    ]
+  },
+  {
+    "id": "16",
+    "name": "Восток FM - Москва",
+    "source": [
+      "http://83.69.207.67:9508/vostok_reg"
+    ]
+  }
+]

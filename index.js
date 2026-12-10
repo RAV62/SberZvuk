@@ -9,6 +9,8 @@ const vconf = require('v-conf');
 
 module.exports = Zvuk;
 
+const Radio = require('./radio.js');
+
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
 // GraphQL-запросы (по мотивам открытых клиентов API Звука)
@@ -70,6 +72,10 @@ function Zvuk(context) {
   self._plParents = {};
   // v0.0.20: prev для релизов (релиз → свой артист или раздел «Альбомы», v0.0.22)
   self._releaseParents = {};
+  // v0.0.26: радио — каталог станций, ffmpeg-мосты, состояние для getState
+  self.radio = new Radio(self.logger, self);
+  self._radioNow = null;
+  self._radioStreamUrl = null;
 }
 
 Zvuk.prototype.getConfigurationFiles = function () {
@@ -126,6 +132,8 @@ Zvuk.prototype.onStop = function () {
 
   // Убираем источник из сетки, когда плагин остановлен
   self.commandRouter.volumioRemoveBrowseSources('zvuk');
+  // v0.0.26: гасим ffmpeg-мосты радио
+  try { self.radio.stopAllBridges(); } catch (e) {}
 
   defer.resolve({});
   return defer.promise;
@@ -848,6 +856,23 @@ Zvuk.prototype.explodeUri = function (uri) {
         defer.resolve(items);
       })
       .fail(function (e) { defer.reject(e); });
+  } else if (uri.indexOf('zvuk/radio/') === 0) {
+    // v0.0.26: радиостанция — одиночный элемент очереди, играет через clearAddPlayTrack
+    self.radio.getStation(uri.replace('zvuk/radio/', ''))
+      .then(function (st) {
+        var nm = st.name || 'Радио';
+        var dash = nm.indexOf(' - ');
+        defer.resolve([{
+          service: 'zvuk',
+          type: 'radio',
+          title: dash > 0 ? nm.slice(0, dash) : nm,
+          artist: dash > 0 ? nm.slice(dash + 3) : 'Радио',
+          albumart: st.image && st.image.src ? st.image.src : undefined,
+          icon: (st.image && st.image.src) ? undefined : 'fa fa-broadcast-tower',
+          uri: uri
+        }]);
+      })
+      .fail(function (e) { defer.reject(e); });
   } else {
     defer.reject(new Error('ZVUK: не могу воспроизвести ' + uri));
   }
@@ -876,6 +901,10 @@ Zvuk.prototype.clearAddPlayTrack = function (cmd) {
 
   var track = self._trackFromCmd(cmd);
   var trackId = self._trackIdFromUri(track && track.uri);
+  if (track && track.uri && track.uri.indexOf('zvuk/radio/') === 0) {
+    // v0.0.26: радио — свой путь воспроизведения
+    return self._playRadio(track, defer);
+  }
   if (!trackId) {
     self.logger.error('ZVUK: clearAddPlayTrack: не могу определить трек (cmd: ' +
       (typeof cmd === 'object' ? JSON.stringify(cmd).slice(0, 200) : cmd) + ')');
@@ -893,6 +922,10 @@ Zvuk.prototype.clearAddPlayTrack = function (cmd) {
   self.getStreamUrl(trackId)
     .then(function (url) {
       self.logger.info('ZVUK: playing track ' + trackId + ' (' + url.split('?')[0].split('/').slice(-1)[0] + ')');
+      // v0.0.26: играется обычный трек — ffmpeg-мосты радио не нужны
+      self._radioNow = null;
+      self._radioStreamUrl = null;
+      try { self.radio.stopAllBridges(); } catch (e) {}
       self._rememberMeta(track);
       self._streamToTrack[url] = trackId;
 
@@ -929,6 +962,60 @@ Zvuk.prototype.clearAddPlayTrack = function (cmd) {
     });
 
   return defer.promise;
+};
+
+// v0.0.26: воспроизведение радиостанции — прямой поток в MPD напрямую,
+// HLS через локальный ffmpeg-мост (MPD сам HLS не поднимает).
+Zvuk.prototype._playRadio = function (track, defer) {
+  var self = this;
+  var rid = track.uri.replace('zvuk/radio/', '');
+
+  self.radio.loadCatalog().then(function (cat) {
+    var st = null;
+    for (var i = 0; i < cat.length; i++) {
+      if (String(cat[i].id) === String(rid)) { st = cat[i]; break; }
+    }
+    if (!st) { throw new Error('радиостанция не найдена'); }
+    return self.radio.resolveStream(st).then(function (url) {
+      var nm = st.name || 'Радио';
+      var dash = nm.indexOf(' - ');
+      var title = dash > 0 ? nm.slice(0, dash) : nm;
+      var artist = dash > 0 ? nm.slice(dash + 3) : 'Радио';
+      var art = st.image && st.image.src ? st.image.src : undefined;
+
+      self._radioNow = { title: title, artist: artist, albumart: art, uri: track.uri };
+      self._radioStreamUrl = url;
+      self._streamToTrack[url] = track.uri;
+      self.logger.info('ZVUK-RADIO: играем «' + title + '» через ' + url);
+
+      var mpd = self.mpdPlugin || self.commandRouter.pluginManager.getPlugin('music_service', 'mpd');
+      if (!mpd || typeof mpd.sendMpdCommand !== 'function') {
+        throw new Error('mpd plugin недоступен');
+      }
+      return mpd.sendMpdCommand('stop', [])
+        .then(function () { return mpd.sendMpdCommand('clear', []); })
+        .then(function () { return mpd.sendMpdCommand('addid "' + url + '"', []); })
+        .then(function (resp) {
+          var songid = (resp && resp.Id !== undefined) ? resp.Id :
+                       (resp && resp.data && resp.data.songid);
+          if (songid === undefined) { return libQ.resolve(); }
+          return mpd.sendMpdCommandArray([
+            { command: 'addtagid', parameters: [songid, 'title', title] },
+            { command: 'addtagid', parameters: [songid, 'artist', artist] }
+          ]);
+        })
+        .then(function () {
+          self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
+          return mpd.sendMpdCommand('play', []);
+        });
+    });
+  })
+  .then(function () { defer.resolve({}); })
+  .fail(function (e) {
+    self.logger.error('ZVUK-RADIO: play failed: ' + e);
+    self.commandRouter.pushToastMessage('error', 'Звук', 'Не удалось запустить радио: ' + e.message);
+    defer.reject(e);
+  });
 };
 
 // ---------- Управление воспроизведением ----------
@@ -992,6 +1079,17 @@ Zvuk.prototype.getState = function () {
     if (meta.albumart) { state.albumart = meta.albumart; }
     if (meta.duration) { state.duration = meta.duration; }
     state.uri = 'zvuk/track/' + tid;
+  }
+
+  // v0.0.26: радио — показываем станцию вместо сырой ссылки моста/потока
+  if (!meta && self._radioNow && state.uri && state.uri === self._radioStreamUrl) {
+    state.service = 'zvuk';
+    state.trackType = 'mp3';
+    state.duration = null;
+    state.name = self._radioNow.title;
+    state.artist = self._radioNow.artist;
+    if (self._radioNow.albumart) { state.albumart = self._radioNow.albumart; }
+    state.uri = self._radioNow.uri;
   }
 
   return state;
@@ -1069,6 +1167,13 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 title: 'Книги',
                 icon: 'fa fa-book',
                 uri: 'zvuk/books'
+              },
+              {
+                service: 'zvuk',
+                type: 'item-no-action',
+                title: 'Радио',
+                icon: 'fa fa-broadcast-tower',
+                uri: 'zvuk/radio'
               },
               {
                 service: 'zvuk',
@@ -1471,6 +1576,50 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
           }
         });
       });
+  } else if (uri === 'zvuk/radio') {
+    // v0.0.26: каталог радиостанций
+    self.radio.loadCatalog()
+      .then(function (cat) {
+        var items = cat.map(function (st) {
+          var nm = st.name || 'Радио';
+          var dash = nm.indexOf(' - ');
+          var title = dash > 0 ? nm.slice(0, dash) : nm;
+          var artist = dash > 0 ? nm.slice(dash + 3) : 'Радио';
+          var art = st.image && st.image.src ? st.image.src : undefined;
+          return {
+            service: 'zvuk',
+            type: 'radio',
+            title: title,
+            artist: artist,
+            albumart: art,
+            icon: art ? undefined : 'fa fa-broadcast-tower',
+            uri: 'zvuk/radio/' + st.id
+          };
+        });
+        if (!items.length) {
+          items = [{
+            service: 'zvuk', type: 'item-no-action',
+            title: 'Станции не загрузились',
+            subtitle: 'Нажмите «Радио» ещё раз через минуту',
+            icon: 'fa fa-broadcast-tower', uri: ''
+          }];
+        }
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Радио', availableListViews: ['grid', 'list'], items: items }]
+          }
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: radio catalog failed: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
   } else {
     defer.resolve({ navigation: { prev: { uri: 'zvuk' }, lists: [] } });
   }
@@ -1639,7 +1788,7 @@ Zvuk.prototype.updateAndRestart = function () {
         'Обновлений нет: установлена ' + localVersion + ', на GitHub ' + remoteVersion + '.');
       return;
     }
-    var files = ['index.js', 'package.json', 'UIConfig.json', 'i18n/strings_en.json', 'i18n/strings_ru.json'];
+    var files = ['index.js', 'radio.js', 'radio_catalog_seed.json', 'package.json', 'UIConfig.json', 'i18n/strings_en.json', 'i18n/strings_ru.json'];
     var queue = files.slice();
     var fetched = [];
 
