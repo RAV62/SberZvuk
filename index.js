@@ -459,7 +459,11 @@ Zvuk.prototype.getStreamUrl = function (trackId) {
 
 function cover(node) {
   var img = (node || {}).image || {};
-  return (img.src || '').replace('{size}', '400x400');
+  var src = (img.src || '').replace('{size}', '400x400');
+  // v0.0.25: у части плейлистов API отдаёт путь без хоста (/static/...) —
+  // дописываем домен, иначе Volumio не может скачать картинку
+  if (src && src.charAt(0) === '/') { src = 'https://zvuk.com' + src; }
+  return src;
 }
 
 function artistsStr(node) {
@@ -491,6 +495,19 @@ function trackToItem(t) {
     uri: 'zvuk/track/' + t.id,
     duration: t.duration || 0
   };
+}
+
+// v0.0.25: сортировка глав книги — числовые названия по номеру («2» раньше «10»),
+// остальные по алфавиту; числовые идут первыми
+function chapterTitleKey(t) {
+  var s = String(t || '').trim();
+  return /^\d+$/.test(s) ? [0, parseInt(s, 10), ''] : [1, 0, s.toLowerCase()];
+}
+function chapterCompare(a, b) {
+  var ka = chapterTitleKey(a && a.title), kb = chapterTitleKey(b && b.title);
+  if (ka[0] !== kb[0]) { return ka[0] - kb[0]; }
+  if (ka[0] === 0) { return ka[1] - kb[1]; }
+  return ka[2] < kb[2] ? -1 : (ka[2] > kb[2] ? 1 : 0);
 }
 
 // Метаданные треков одним пакетным запросом
@@ -826,6 +843,7 @@ Zvuk.prototype.explodeUri = function (uri) {
         return self._getTracksMeta(res.itemIds);
       })
       .then(function (items) {
+        items.sort(chapterCompare); // v0.0.25: главы по порядку
         items.forEach(function (i) { self._rememberMeta(i); });
         defer.resolve(items);
       })
@@ -1034,8 +1052,8 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 service: 'zvuk',
                 type: 'item-no-action',
                 title: 'Альбомы',
-                // v0.0.24: та же иконка, что у родной папки «Альбомы» в Volumio
-                albumart: '/albumart?sourceicon=music_service/mpd/albumicon.png',
+                // v0.0.25: fa-music — есть в FA4 Volumio, рисуется тем же серым, что соседи
+                icon: 'fa fa-music',
                 uri: 'zvuk/albums'
               },
               {
@@ -1434,6 +1452,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
     self._getBookChapters(bookId)
       .then(function (res) {
         return self._getTracksMeta(res.itemIds).then(function (items) {
+          items.sort(chapterCompare); // v0.0.25: главы по порядку
           items.forEach(function (i) { self._rememberMeta(i); });
           defer.resolve({
             navigation: {
