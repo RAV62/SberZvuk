@@ -136,7 +136,7 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.36 запущен (мост книг под надзором + фикс playUrl)');
+  self.logger.info('ZVUK: плагин v0.0.37 запущен (реестр глав заполняется из browse + мост под надзором)');
 
   // v0.0.32: догляд тегов — независимая от фильтра защита от затирания MPD
   try { self._installTagWatcher(); } catch (e) { self.logger.error('ZVUK: tag watcher: ' + e); }
@@ -775,6 +775,15 @@ Zvuk.prototype._getBookChapters = function (bookId) {
       var ids = (b.chapters || [])
         .map(function (c) { return (c && c.id !== undefined) ? String(c.id) : null; })
         .filter(function (x) { return x; });
+      // v0.0.37: помечаем главы здесь — _getBookChapters вызывается и в browse,
+      // и в explodeUri, поэтому реестр заполняется всегда, до любого воспроизведения.
+      // Было: реестр заполнялся только в ветке zvuk/book/ внутри explodeUri, а browse
+      // отдаёт главы с URI zvuk/track/<id> — ветка не срабатывала, мост не включался.
+      ids.forEach(function (id) { self._bookChapters[id] = true; });
+      try {
+        fs.mkdirSync(path.dirname(self._bookChapterPath), { recursive: true });
+        fs.writeFileSync(self._bookChapterPath, JSON.stringify(self._bookChapters));
+      } catch (e) {}
       return { title: b.title || 'Книга', itemIds: ids };
     });
 };
@@ -1276,7 +1285,7 @@ Zvuk.prototype._installStateFilter = function () {
       return self._fixQueueItems(res);
     };
   }
-  self.logger.info('ZVUK: фильтр состояния установлен (v0.0.36)');
+  self.logger.info('ZVUK: фильтр состояния установлен (v0.0.37)');
 };
 
 Zvuk.prototype._scheduleRetags = function () {
