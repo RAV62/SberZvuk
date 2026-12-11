@@ -30,7 +30,7 @@ function Radio(logger, plugin) {
   this.nextPort = 9901;
   this.bookBridge = null;      // v0.0.38: мост главы книги
   // v0.0.39: отпечаток версии — мгновенно видно, какая сборка на устройстве
-  this.logger.info('ZVUK-RADIO: модуль v0.0.40 (мост отдаёт строку-ссылку)');
+  this.logger.info('ZVUK-RADIO: модуль v0.0.41 (мост отдаёт строку-ссылку)');
 }
 
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
