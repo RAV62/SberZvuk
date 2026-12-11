@@ -972,6 +972,10 @@ Zvuk.prototype.clearAddPlayTrack = function (cmd) {
           }
           var cmds = [];
           if (track.title) { cmds.push({ command: 'addtagid', parameters: [songid, 'title', track.title] }); }
+          // v0.0.29: запоминаем songid и мету для самовосстановления тегов очереди
+          self._curMpdSongId = songid;
+          self._curTrackMeta = { title: track.title || '', artist: track.artist || '', album: track.album || '' };
+          self._curRadioMeta = null;
           if (track.artist) { cmds.push({ command: 'addtagid', parameters: [songid, 'artist', track.artist] }); }
           if (track.album) { cmds.push({ command: 'addtagid', parameters: [songid, 'album', track.album] }); }
           if (cmds.length) { return mpd.sendMpdCommandArray(cmds); }
@@ -981,7 +985,7 @@ Zvuk.prototype.clearAddPlayTrack = function (cmd) {
           self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
           return mpd.sendMpdCommand('play', []);
         })
-        .then(function () { defer.resolve({}); })
+        .then(function () { self._scheduleRetags(); defer.resolve({}); })
         .fail(function (e) { defer.reject(e); });
     })
     .fail(function (e) {
@@ -1028,6 +1032,10 @@ Zvuk.prototype._playRadio = function (track, defer) {
           var songid = (resp && resp.Id !== undefined) ? resp.Id :
                        (resp && resp.data && resp.data.songid);
           if (songid === undefined) { return libQ.resolve(); }
+          // v0.0.29: запоминаем songid и мету для самовосстановления тегов очереди
+          self._curMpdSongId = songid;
+          self._curRadioMeta = { title: title, artist: artist };
+          self._curTrackMeta = null;
           return mpd.sendMpdCommandArray([
             { command: 'addtagid', parameters: [songid, 'title', title] },
             { command: 'addtagid', parameters: [songid, 'artist', artist] }
@@ -1036,7 +1044,8 @@ Zvuk.prototype._playRadio = function (track, defer) {
         .then(function () {
           self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
           return mpd.sendMpdCommand('play', []);
-        });
+        })
+        .then(function () { self._scheduleRetags(); });
     });
   })
   .then(function () { defer.resolve({}); })
@@ -1087,6 +1096,59 @@ Zvuk.prototype.seek = function (timepos) {
   return self.mpdPlugin.seek(timepos);
 };
 
+// ---------- v0.0.29: самовосстановление тегов очереди MPD ----------
+// MPD перечитывает теги из файла потока (у глав книг Звука — CP1251) и затирает
+// вшитые addtagid уже после старта play. Лечение — в корне: плагин помнит songid
+// текущего трека и правильные метаданные и перевшивает их обратно в очередь:
+// три выстрела после старта (600/1500/3000 мс) плюс немедленно при обнаружении
+// кракозябр в состоянии (с троттлингом 4 с).
+
+Zvuk.prototype._scheduleRetags = function () {
+  var self = this;
+  var delays = [600, 1500, 3000];
+  for (var i = 0; i < delays.length; i++) {
+    (function (ms) {
+      setTimeout(function () { self._retagCurrent('t' + ms); }, ms);
+    })(delays[i]);
+  }
+};
+
+Zvuk.prototype._retagCurrent = function (why) {
+  var self = this;
+  try {
+    var songid = self._curMpdSongId;
+    if (songid === undefined || songid === null) { return; }
+    var tags = null;
+    if (self._curTrackMeta) {
+      tags = [];
+      if (self._curTrackMeta.title) { tags.push(['title', self._curTrackMeta.title]); }
+      if (self._curTrackMeta.artist) { tags.push(['artist', self._curTrackMeta.artist]); }
+      if (self._curTrackMeta.album) { tags.push(['album', self._curTrackMeta.album]); }
+    } else if (self._curRadioMeta) {
+      tags = [['title', self._curRadioMeta.title], ['artist', self._curRadioMeta.artist]];
+    }
+    if (!tags || !tags.length) { return; }
+    var mpd = self.mpdPlugin || self.commandRouter.pluginManager.getPlugin('music_service', 'mpd');
+    if (!mpd || typeof mpd.sendMpdCommandArray !== 'function') { return; }
+    var cmds = tags.map(function (t) { return { command: 'addtagid', parameters: [songid, t[0], t[1]] }; });
+    mpd.sendMpdCommandArray(cmds)
+      .then(function () { self.logger.info('ZVUK: теги очереди восстановлены (' + why + ')'); })
+      .fail(function (e) { self.logger.warn('ZVUK: не удалось восстановить теги: ' + e); });
+  } catch (e) {
+    self.logger.warn('ZVUK: _retagCurrent error: ' + e);
+  }
+};
+
+Zvuk.prototype._onMojibakeSeen = function () {
+  var self = this;
+  var now = Date.now();
+  self._lastRetagAt = self._lastRetagAt || 0;
+  if (now - self._lastRetagAt < 4000) { return; }
+  self._lastRetagAt = now;
+  self.logger.info('ZVUK: кракозябры в состоянии — перевшиваем теги очереди MPD');
+  self._retagCurrent('mojibake');
+};
+
 // ---------- v0.0.28: фильтр состояния ----------
 // MPD после старта трека перечитывает теги из самого файла потока (у глав Звука они
 // в CP1251) и затирает корректные метаданные, вшитые через addtagid. Перехватываем
@@ -1113,6 +1175,11 @@ Zvuk.prototype._fixState = function (state) {
     if (!tid && uri.indexOf('http') === 0) { tid = self._streamToTrack[uri] || null; }
     var meta = tid ? self._metaCache[tid] : null;
     if (meta) {
+      // v0.0.29: если в пришедшем состоянии кракозябры — MPD затёр теги, перевшиваем
+      var n1 = fixMojibake(state.name), a1 = fixMojibake(state.artist), al1 = fixMojibake(state.album);
+      if ((n1 !== state.name) || (a1 !== state.artist) || (al1 !== state.album)) {
+        self._onMojibakeSeen();
+      }
       if (meta.title) { state.name = meta.title; }
       if (meta.artist) { state.artist = meta.artist; }
       if (meta.album) { state.album = meta.album; }
@@ -1121,9 +1188,14 @@ Zvuk.prototype._fixState = function (state) {
     }
 
     // Старые битые теги MPD: чиним, если строки выглядят кракозябрами
+    var n0 = state.name, a0 = state.artist, al0 = state.album;
     state.name = fixMojibake(state.name);
     state.artist = fixMojibake(state.artist);
     state.album = fixMojibake(state.album);
+    if ((state.name !== n0) || (state.artist !== a0) || (state.album !== al0)) {
+      // v0.0.29: затирание увидено — перевшиваем правильные теги в очередь MPD
+      self._onMojibakeSeen();
+    }
     return state;
   } catch (e) {
     return state;
@@ -1147,6 +1219,7 @@ Zvuk.prototype._installStateFilter = function () {
 
   wrap(self.commandRouter, 'pushState');
   wrap(self.commandRouter.stateMachine, 'pushState');
+  wrap(self.commandRouter.stateMachine, 'pushStateMultiDevice');
   wrap(self.commandRouter.stateMachine, 'syncState');
 };
 
