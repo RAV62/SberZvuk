@@ -8,6 +8,15 @@ var spawn = require('child_process').spawn;
 var fs = require('fs');
 var path = require('path');
 var https = require('https');
+var libQ = require('kew');
+
+// v0.0.28: мост нативный Promise → kew. index.js вешает на промисы радио kew-методы
+// (.then/.fail), которых у нативного Promise нет — публичные методы отдают kew-промисы.
+function toKew(p) {
+  var d = libQ.defer();
+  p.then(function (v) { d.resolve(v); }, function (e) { d.reject(e); });
+  return d.promise;
+}
 
 function Radio(logger, plugin) {
   this.logger = logger || console;
@@ -75,6 +84,10 @@ Radio.prototype.gql = function (query, tries) {
 /* ---------- Каталог: память -> кеш на диске -> seed -> выкачка ---------- */
 
 Radio.prototype.loadCatalog = function () {
+  return toKew(this.loadCatalogNative());
+};
+
+Radio.prototype.loadCatalogNative = function () {
   var self = this;
 
   if (self.catalog && self.catalog.length) { return Promise.resolve(self.catalog); }
@@ -161,6 +174,10 @@ Radio.prototype._fetchCatalog = function () {
 };
 
 Radio.prototype.getStation = function (id) {
+  return toKew(this.getStationNative(id));
+};
+
+Radio.prototype.getStationNative = function (id) {
   var self = this;
   return self.loadCatalog().then(function (cat) {
     for (var i = 0; i < cat.length; i++) {
@@ -233,6 +250,10 @@ Radio.prototype.stopAllBridges = function () {
 /* ---------- Ссылка на воспроизведение ---------- */
 
 Radio.prototype.resolveStream = function (station) {
+  return toKew(this.resolveStreamNative(station));
+};
+
+Radio.prototype.resolveStreamNative = function (station) {
   var self = this;
   var src = (station.source || [])[0];
   if (!src) { return Promise.reject(new Error('радио: у станции нет потока')); }

@@ -113,6 +113,9 @@ Zvuk.prototype.onStart = function () {
   self.token = self.config.get('token') || null;
   self.logger.info('ZVUK: plugin starting, token set: ' + (self.token ? 'yes' : 'no'));
 
+  // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
+  try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
+
   // Регистрация источника «Звук» в сетке источников
   self.commandRouter.volumioAddToBrowseSources({
     name: 'Звук',
@@ -1082,6 +1085,69 @@ Zvuk.prototype.seek = function (timepos) {
   var self = this;
   self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
   return self.mpdPlugin.seek(timepos);
+};
+
+// ---------- v0.0.28: фильтр состояния ----------
+// MPD после старта трека перечитывает теги из самого файла потока (у глав Звука они
+// в CP1251) и затирает корректные метаданные, вшитые через addtagid. Перехватываем
+// pushState/syncState и перед показом в UI подставляем метаданные из кэша плагина,
+// а при их отсутствии — чиним строки fixMojibake. Чужие источники не трогаем:
+// корректные строки fixMojibake пропускает без изменений.
+
+Zvuk.prototype._fixState = function (state) {
+  var self = this;
+  try {
+    if (!state || typeof state !== 'object') { return state; }
+    var uri = state.uri || '';
+
+    // Радио: станция вместо сырой ссылки моста/потока
+    if (self._radioNow && self._radioStreamUrl && uri === self._radioStreamUrl) {
+      state.name = self._radioNow.title;
+      state.artist = self._radioNow.artist;
+      if (self._radioNow.albumart) { state.albumart = self._radioNow.albumart; }
+      return state;
+    }
+
+    // Трек Звука: метаданные из кэша плагина
+    var tid = self._trackIdFromUri(uri);
+    if (!tid && uri.indexOf('http') === 0) { tid = self._streamToTrack[uri] || null; }
+    var meta = tid ? self._metaCache[tid] : null;
+    if (meta) {
+      if (meta.title) { state.name = meta.title; }
+      if (meta.artist) { state.artist = meta.artist; }
+      if (meta.album) { state.album = meta.album; }
+      if (meta.albumart) { state.albumart = meta.albumart; }
+      return state;
+    }
+
+    // Старые битые теги MPD: чиним, если строки выглядят кракозябрами
+    state.name = fixMojibake(state.name);
+    state.artist = fixMojibake(state.artist);
+    state.album = fixMojibake(state.album);
+    return state;
+  } catch (e) {
+    return state;
+  }
+};
+
+Zvuk.prototype._installStateFilter = function () {
+  var self = this;
+
+  function wrap(obj, method) {
+    if (!obj || typeof obj[method] !== 'function') { return; }
+    var orig = obj[method].bind(obj);
+    obj[method] = function () {
+      var args = Array.prototype.slice.call(arguments);
+      if (args.length && args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])) {
+        args[0] = self._fixState(args[0]);
+      }
+      return orig.apply(null, args);
+    };
+  }
+
+  wrap(self.commandRouter, 'pushState');
+  wrap(self.commandRouter.stateMachine, 'pushState');
+  wrap(self.commandRouter.stateMachine, 'syncState');
 };
 
 // Обогащение состояния: очередь ссылается на service-ссылку или на поток —
