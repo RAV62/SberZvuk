@@ -42,7 +42,7 @@ const Q_COLLECTION_PODCASTS_MIN = 'query getCollectionPodcasts { collection { po
 const Q_COLLECTION_BOOKS = 'query getCollectionBooks { collection { books { id title image { src } } } }';
 const Q_COLLECTION_BOOKS_MIN = 'query getCollectionBooks { collection { books { id title } } }';
 const Q_PODCAST = 'query getPodcasts($ids: [ID!]!) { getPodcasts(ids: $ids) { id title episodes { id } } }';
-const Q_BOOK = 'query getBooks($ids: [ID!]!) { getBooks(ids: $ids) { id title chapters { id } } }';
+const Q_BOOK = 'query getBooks($ids: [ID!]!) { getBooks(ids: $ids) { id title image { src } chapters { id } } }';
 
 // Качества Звука: mid — 128 kbps, high — 320 kbps, flac — по подписке.
 // Цепочка деградации: если качество недоступно, пробуем следующее по списку.
@@ -83,6 +83,8 @@ function Zvuk(context) {
   // v0.0.35: реестр глав книг — они играются через мост без ID3-тегов
   self._bookChapters = {};
   self._bookChapterPath = '/data/configuration/music_service/zvuk/book_chapters.json';
+  self._bookMeta = {};
+  self._bookMetaPath = '/data/configuration/music_service/zvuk/book_meta.json';
   self._bookBridgeActive = false;
   // v0.0.34: последний запущенный трек — резерв опознания для догляда
   self._lastLaunchedTrackId = null;
@@ -120,6 +122,11 @@ Zvuk.prototype.onVolumioStart = function () {
       var n = Object.keys(self._bookChapters).length;
       if (n) { self.logger.info('ZVUK: реестр глав книг восстановлен (' + n + ' глав)'); }
     }
+    // v0.0.40: метаданные глав (обложка/название книги) переживают перезапуск
+    if (fs.existsSync(self._bookMetaPath)) {
+      var savedMeta = JSON.parse(fs.readFileSync(self._bookMetaPath, 'utf8'));
+      if (savedMeta && typeof savedMeta === 'object') { self._bookMeta = savedMeta; }
+    }
   } catch (e) { self.logger.error('ZVUK: реестр глав: ' + e); }
 
   defer.resolve({});
@@ -136,7 +143,7 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.39 запущен (мост книг: строка-ссылка + реестр глав)');
+  self.logger.info('ZVUK: плагин v0.0.40 запущен (мост книг: строка-ссылка + реестр глав)');
 
   // v0.0.32: догляд тегов — независимая от фильтра защита от затирания MPD
   try { self._installTagWatcher(); } catch (e) { self.logger.error('ZVUK: tag watcher: ' + e); }
@@ -591,12 +598,29 @@ function chapterCompare(a, b) {
 }
 
 // Метаданные треков одним пакетным запросом
+// v0.0.40: обложка и исполнитель главы — из данных книги
+Zvuk.prototype._applyBookMeta = function (item) {
+  var self = this;
+  if (!item) { return item; }
+  var tid = self._trackIdFromUri(item.uri);
+  var bm = tid && self._bookMeta && self._bookMeta[tid];
+  if (!bm) { return item; }
+  var artist = item.artist ? String(item.artist).trim() : '';
+  var wasVA = !artist || /^various artists$/i.test(artist);
+  if (bm.album) {
+    item.album = bm.album;
+    if (wasVA) { item.artist = bm.album; }
+  }
+  if (bm.albumart) { item.albumart = bm.albumart; item.icon = undefined; }
+  return item;
+};
+
 Zvuk.prototype._getTracksMeta = function (ids) {
   var self = this;
   if (!ids || !ids.length) { return libQ.resolve([]); }
   return self._gql(Q_TRACKS, 'getTracks', { ids: ids })
     .then(function (data) {
-      return (data.getTracks || []).map(trackToItem).filter(function (x) { return x; });
+      return (data.getTracks || []).map(trackToItem).filter(function (x) { return x; }).map(function (x) { return self._applyBookMeta(x); });
     });
 };
 
@@ -648,7 +672,7 @@ Zvuk.prototype._getPlaylistTracks = function (playlistId) {
     .then(function (data) {
       var list = data.getPlaylists || [];
       var p = list[0] || {};
-      return (p.tracks || []).map(trackToItem).filter(function (x) { return x; });
+      return (p.tracks || []).map(trackToItem).filter(function (x) { return x; }).map(function (x) { return self._applyBookMeta(x); });
     });
 };
 
@@ -778,10 +802,15 @@ Zvuk.prototype._getBookChapters = function (bookId) {
       // v0.0.37/0.0.38: помечаем главы при любом обращении — browse и explodeUri,
       // реестр жив на диске, мост включается с первого раза
       var self0 = self;
-      ids.forEach(function (id) { self0._bookChapters[id] = true; });
+      var bmeta = { album: fixMojibake(b.title || 'Книга'), albumart: cover(b) };
+      ids.forEach(function (id) {
+        self0._bookChapters[id] = true;
+        self0._bookMeta[id] = bmeta;
+      });
       try {
         require('fs').mkdirSync(require('path').dirname(self0._bookChapterPath), { recursive: true });
         require('fs').writeFileSync(self0._bookChapterPath, JSON.stringify(self0._bookChapters));
+        require('fs').writeFileSync(self0._bookMetaPath, JSON.stringify(self0._bookMeta));
       } catch (e) {}
       return { title: b.title || 'Книга', itemIds: ids };
     });
@@ -871,6 +900,7 @@ Zvuk.prototype.explodeUri = function (uri) {
   if (self._trackIdFromUri(uri)) {
     var tid = self._trackIdFromUri(uri);
     if (self._metaCache[tid]) {
+      self._applyBookMeta(self._metaCache[tid]);
       defer.resolve([self._metaCache[tid]]);
     } else {
       self._getTracksMeta([tid])
@@ -1284,7 +1314,7 @@ Zvuk.prototype._installStateFilter = function () {
       return self._fixQueueItems(res);
     };
   }
-  self.logger.info('ZVUK: фильтр состояния установлен (v0.0.39)');
+  self.logger.info('ZVUK: фильтр состояния установлен (v0.0.40)');
 };
 
 Zvuk.prototype._scheduleRetags = function () {
