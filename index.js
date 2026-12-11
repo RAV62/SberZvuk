@@ -136,7 +136,7 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.35 запущен (мост книг без ID3 + броня догляда)');
+  self.logger.info('ZVUK: плагин v0.0.36 запущен (мост книг под надзором + фикс playUrl)');
 
   // v0.0.32: догляд тегов — независимая от фильтра защита от затирания MPD
   try { self._installTagWatcher(); } catch (e) { self.logger.error('ZVUK: tag watcher: ' + e); }
@@ -162,6 +162,8 @@ Zvuk.prototype.onStop = function () {
   self.commandRouter.volumioRemoveBrowseSources('zvuk');
   // v0.0.26: гасим ffmpeg-мосты радио
   try { self.radio.stopAllBridges(); } catch (e) {}
+  // v0.0.36: мост книги гасится вместе со всеми
+  try { self.radio.stopBookBridge(); } catch (e) {}
   // v0.0.35: мост книги — тот же реестр мостов, гасится вместе со всеми
   self._bookBridgeActive = false;
 
@@ -1017,11 +1019,12 @@ Zvuk.prototype.clearAddPlayTrack = function (cmd) {
       return url;
     })
     .then(function (playUrl) {
-      self.logger.info('ZVUK: playing track ' + trackId + ' (' + url.split('?')[0].split('/').slice(-1)[0] + ')');
+      self.logger.info('ZVUK: playing track ' + trackId + ' (' + playUrl.split('?')[0].split('/').slice(-1)[0] + ')');
       // v0.0.26: играется обычный трек — ffmpeg-мосты радио не нужны
       self._radioNow = null;
       self._radioStreamUrl = null;
       try { self.radio.stopAllBridges(); } catch (e) {}
+      if (!self._bookBridgeActive) { try { self.radio.stopBookBridge(); } catch (e) {} } // v0.0.36: мост главы не трогаем, прежний — гасим
       self._rememberMeta(track);
       // v0.0.34/0.0.35: играемая ссылка (мост для глав или прямая) → трек
       self._streamToTrack[playUrl] = trackId;
@@ -1032,7 +1035,7 @@ Zvuk.prototype.clearAddPlayTrack = function (cmd) {
 
       return mpd.sendMpdCommand('stop', [])
         .then(function () { return mpd.sendMpdCommand('clear', []); })
-        .then(function () { return mpd.sendMpdCommand('addid "' + url + '"', []); })
+        .then(function () { return mpd.sendMpdCommand('addid "' + playUrl + '"', []); })
         .then(function (resp) {
           // mpd отвечает { Id: N } (Volumio-обёртка); у исходного ответа — songid в data
           var songid = (resp && resp.Id !== undefined) ? resp.Id :
@@ -1273,7 +1276,7 @@ Zvuk.prototype._installStateFilter = function () {
       return self._fixQueueItems(res);
     };
   }
-  self.logger.info('ZVUK: фильтр состояния установлен (v0.0.32)');
+  self.logger.info('ZVUK: фильтр состояния установлен (v0.0.36)');
 };
 
 Zvuk.prototype._scheduleRetags = function () {

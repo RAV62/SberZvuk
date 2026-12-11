@@ -304,6 +304,7 @@ Radio.prototype.startBridge = function (srcUrl) {
 
 Radio.prototype.startCleanBridge = function (srcUrl) {
   var self = this;
+  self.stopBookBridge(); // v0.0.36: прежний мост главы гасим перед новым
   var port = self.nextPort;
   self.nextPort = self.nextPort >= 9950 ? 9901 : self.nextPort + 1;
 
@@ -326,6 +327,17 @@ Radio.prototype.startCleanBridge = function (srcUrl) {
       var stderrTail = '';
       var server = null;
       var child = null;
+      var idleTimer = null;
+      var armIdle = function () {
+        if (idleTimer) { clearTimeout(idleTimer); }
+        idleTimer = setTimeout(function () {
+          if (clients.length) { return; }
+          self.logger.info('ZVUK-BOOK: мост простаивает 90 с — гашу');
+          try { server.close(); } catch (e) {}
+          try { child.kill('SIGKILL'); } catch (e) {}
+          if (self.bookBridge && self.bookBridge.child === child) { self.bookBridge = null; }
+        }, 90000);
+      };
       var guard = setTimeout(function () {
         if (done) { return; }
         done = true;
@@ -338,7 +350,9 @@ Radio.prototype.startCleanBridge = function (srcUrl) {
         if (done) { return; }
         done = true;
         clearTimeout(guard);
+        armIdle();
         self.logger.info('ZVUK-BOOK: мост (' + codec.label + ') на порту ' + port);
+        self.bookBridge = { child: child, server: server, port: port, mime: codec.mime }; // v0.0.36: под надзором
         resolve({ child: child, server: server, port: port, mime: codec.mime });
       };
 
@@ -357,9 +371,11 @@ Radio.prototype.startCleanBridge = function (srcUrl) {
           for (var i = 0; i < pending.length; i++) { res.write(pending[i]); }
           pending = []; pendingBytes = 0;
           clients.push(res);
+          if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; } // v0.0.36: слушатель есть — простоя нет
           res.on('close', function () {
             var idx = clients.indexOf(res);
             if (idx !== -1) { clients.splice(idx, 1); }
+            armIdle(); // v0.0.36: слушатель ушёл — ждём нового или гасим
           });
         });
         server.on('error', function (e) { fail(new Error('книга: порт ' + port + ': ' + e.message)); });
@@ -386,6 +402,8 @@ Radio.prototype.startCleanBridge = function (srcUrl) {
       });
       child.on('error', function (e) { fail(new Error('книга: ffmpeg: ' + e.message)); });
       child.on('exit', function (code) {
+        if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+        if (self.bookBridge && self.bookBridge.child === child) { self.bookBridge = null; }
         clients.forEach(function (res) { try { res.end(); } catch (e) {} });
         if (!done) { fail(new Error('книга: ffmpeg завершился (код ' + code + ')' + (stderrTail ? ': ' + stderrTail : ''))); }
         else { self.logger.info('ZVUK-BOOK: мост на порту ' + port + ' завершился'); }
@@ -417,6 +435,17 @@ Radio.prototype.stopAllBridges = function () {
   return ids.length;
 };
 
+// v0.0.36: мост книги живёт отдельно от радио-мостов — убирается точечно
+Radio.prototype.stopBookBridge = function () {
+  var self = this;
+  var b = self.bookBridge;
+  if (!b) { return; }
+  self.bookBridge = null;
+  try { if (b.server) { b.server.close(); } } catch (e) {}
+  try { if (b.child) { b.child.kill('SIGKILL'); } } catch (e) {}
+  self.logger.info('ZVUK-BOOK: прежний мост остановлен');
+};
+
 /* ---------- Ссылка на воспроизведение ---------- */
 
 Radio.prototype.resolveStream = function (station) {
@@ -433,6 +462,7 @@ Radio.prototype.resolveStreamNative = function (station) {
   }
   // HLS — поднимаем мост
   self.stopAllBridges();
+  self.stopBookBridge(); // v0.0.36: уходим в радио — мост книги не нужен
   return self.startBridge(src).then(function (b) {
     self.bridges[String(station.id)] = b;
     return 'http://127.0.0.1:' + b.port + '/zvuk-radio';
