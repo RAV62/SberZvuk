@@ -28,6 +28,7 @@ function Radio(logger, plugin) {
   this.catalogFetched = false; // выкачка из сети уже пробовалась
   this.bridges = {};           // id станции -> { child, port }
   this.nextPort = 9901;
+  this.bookBridge = null;      // v0.0.38: мост главы книги
 }
 
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -414,13 +415,15 @@ Radio.prototype.startCleanBridge = function (srcUrl) {
   var copyMp3 = { name: 'copy', br: null, fmt: 'mp3', mime: 'audio/mpeg', label: 'копия mp3' };
   var copyAac = { name: 'copy', br: null, fmt: 'adts', mime: 'audio/aac', label: 'копия aac' };
   var reMp3 = { name: 'libmp3lame', br: '192k', fmt: 'mp3', mime: 'audio/mpeg', label: 'mp3 192k' };
-  return attempt(copyMp3).catch(function (e1) {
+  // v0.0.38: нативный Promise → kew: index.js вешает .fail, которого
+  // у нативного промиса нет — без обёртки ветка глав падала с TypeError
+  return toKew(attempt(copyMp3).catch(function (e1) {
     self.logger.warn('ZVUK-BOOK: копия в mp3 не пошла: ' + e1.message + ' — пробую копию aac');
     return attempt(copyAac).catch(function (e2) {
       self.logger.warn('ZVUK-BOOK: копия aac не пошла: ' + e2.message + ' — перекодирую в mp3');
       return attempt(reMp3);
     });
-  });
+  }));
 };
 
 Radio.prototype.stopAllBridges = function () {
