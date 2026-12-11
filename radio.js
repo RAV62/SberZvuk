@@ -1,6 +1,7 @@
 'use strict';
 
-// v0.0.26: ветка «Радио» — каталог станций Звука и воспроизведение их потоков.
+// v0.0.26: ветка «Радио» — каталог станций Звука
+// v0.0.59: запрос выровнен с книжным gql (формат+UA), 401/403, атомарный кеш, повтор выкачки, счётчик логотипов и воспроизведение их потоков.
 // Прямые потоки (ICY) MPD играет нативно; для HLS поднимается локальный ffmpeg-мост:
 // ffmpeg декодирует HLS и раздаёт MP3-поток на 127.0.0.1, который MPD ест без вопросов.
 
@@ -30,7 +31,7 @@ function Radio(logger, plugin) {
   this.nextPort = 9901;
   this.bookBridge = null;      // v0.0.38: мост главы книги
   // v0.0.39: отпечаток версии — мгновенно видно, какая сборка на устройстве
-  this.logger.info('ZVUK-RADIO: модуль v0.0.58 (мост отдаёт строку-ссылку)');
+  this.logger.info('ZVUK-RADIO: модуль v0.0.59 (запрос = книжный gql, атомарный кеш)');
 }
 
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -42,7 +43,7 @@ Radio.prototype.gql = function (query, tries) {
   tries = tries || 4;
   function attempt(n) {
     return new Promise(function (resolve, reject) {
-      var body = JSON.stringify({ query: query });
+      var body = JSON.stringify({ query: query, operationName: null, variables: {} }); // v0.0.59: полный формат — как книжный gql
       var req = https.request({
         hostname: 'zvuk.com', path: '/api/v1/graphql', method: 'POST',
         headers: {
@@ -50,7 +51,7 @@ Radio.prototype.gql = function (query, tries) {
           'Content-Type': 'application/json',
           'Accept': 'application/json, text/plain, */*',
           'Referer': 'https://zvuk.com/', 'Origin': 'https://zvuk.com',
-          'User-Agent': 'Mozilla/5.0 (X11; Linux armv7l) AppleWebKit/537.36',
+          'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36', // v0.0.59: тот же UA, что у книжных выкачек
           'Content-Length': Buffer.byteLength(body)
         }
       }, function (res) {
@@ -58,6 +59,7 @@ Radio.prototype.gql = function (query, tries) {
         res.on('data', function (c) { chunks.push(c); });
         res.on('end', function () {
           var text = Buffer.concat(chunks).toString('utf8');
+          if (res.statusCode === 401 || res.statusCode === 403) { reject(new Error('Звук не принял токен (HTTP ' + res.statusCode + ')')); return; } // v0.0.59
           try {
             var j = JSON.parse(text);
             if (j.errors) { reject(new Error(String(JSON.stringify(j.errors)).slice(0, 160))); return; }
@@ -125,13 +127,15 @@ Radio.prototype.loadCatalogNative = function () {
     return self._fetchCatalog().then(function (all) {
       if (all && all.length) {
         self.catalog = all;
-        try { fs.writeFileSync(self.cachePath, JSON.stringify(all, null, 2)); } catch (e) {}
-        self.logger.info('ZVUK-RADIO: каталог получен из сети, станций: ' + all.length);
+        try { var tmpP = self.cachePath + '.tmp'; fs.writeFileSync(tmpP, JSON.stringify(all, null, 2)); fs.renameSync(tmpP, self.cachePath); } catch (e) {} // v0.0.59: атомарная запись — обрыв питания не оставит битого каталога
+        var withImg = all.filter(function (s) { return s && s.image && s.image.src; }).length; // v0.0.59
+        self.logger.info('ZVUK-RADIO: каталог получен из сети, станций: ' + all.length + ', с логотипами: ' + withImg);
         return all;
       }
       if (cached) { return cached; }
       throw new Error('радио: каталог пуст');
     }).catch(function (e) {
+      self.catalogFetched = false; // v0.0.59: разрешаем повтор при следующем открытии папки
       self.logger.info('ZVUK-RADIO: выкачка не удалась (' + e.message + ')' + (cached ? ' — работаем на seed/кеше' : ''));
       if (cached) { return cached; }
       throw new Error('радио: каталог недоступен (' + e.message + ')');
