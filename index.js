@@ -2325,16 +2325,18 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
         });
       });
   } else if (uri === 'zvuk/radio') {
-    // v0.0.60: корень радио — две папки, каталог разделён через BroadcastType
+    // v0.0.61: корень радио — две папки с иконками, включён переключатель Список/Решётка
     defer.resolve({
       navigation: {
         prev: { uri: 'zvuk' },
         lists: [{
           title: 'Радио',
-          availableListViews: ['list'],
+          availableListViews: ['grid', 'list'],
           items: [
-            { service: 'zvuk', type: 'folder', title: 'FM-радио', icon: 'fa fa-broadcast-tower', uri: 'zvuk/radio/group/fm' },
-            { service: 'zvuk', type: 'folder', title: 'Цифровые станции', icon: 'fa fa-satellite-dish', uri: 'zvuk/radio/group/digital' }
+            { service: 'zvuk', type: 'folder', title: 'FM-радио', icon: 'fa fa-broadcast-tower',
+              albumart: '/albumart?sourceicon=music_service/zvuk/icons/radio_fm.png', uri: 'zvuk/radio/group/fm' },
+            { service: 'zvuk', type: 'folder', title: 'Цифровые станции', icon: 'fa fa-satellite-dish',
+              albumart: '/albumart?sourceicon=music_service/zvuk/icons/radio_digital.png', uri: 'zvuk/radio/group/digital' }
           ]
         }]
       }

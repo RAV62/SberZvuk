@@ -2,6 +2,7 @@
 
 // v0.0.26: ветка «Радио» — каталог станций Звука
 // v0.0.59: запрос выровнен с книжным gql (формат+UA), 401/403, атомарный кеш, повтор выкачки, счётчик логотипов и воспроизведение их потоков.
+// v0.0.61: белая подложка под логотипы (ffmpeg pad на белый 300x300) + кнопка Список/Решётка в корне радио.
 // Прямые потоки (ICY) MPD играет нативно; для HLS поднимается локальный ffmpeg-мост:
 // ffmpeg декодирует HLS и раздаёт MP3-поток на 127.0.0.1, который MPD ест без вопросов.
 
@@ -25,13 +26,15 @@ function Radio(logger, plugin) {
   this.plugin = plugin;
   this.cachePath = '/data/plugins/music_service/zvuk/radio_catalog.json';
   this.seedPath = path.join(__dirname, 'radio_catalog_seed.json');
+  this.logoDir = path.join(__dirname, 'icons', 'radio'); // v0.0.61: локальные лого на белой подложке
+  this._logoStarted = false;
   this.catalog = null;
   this.catalogFetched = false; // выкачка из сети уже пробовалась
   this.bridges = {};           // id станции -> { child, port }
   this.nextPort = 9901;
   this.bookBridge = null;      // v0.0.38: мост главы книги
   // v0.0.39: отпечаток версии — мгновенно видно, какая сборка на устройстве
-  this.logger.info('ZVUK-RADIO: модуль v0.0.60 (каталог двумя запросами: fm + digital)')
+  this.logger.info('ZVUK-RADIO: модуль v0.0.61 (каталог fm + digital, белая подложка логотипов)')
 }
 
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -104,6 +107,7 @@ Radio.prototype.loadCatalogNative = function () {
     var data = JSON.parse(raw);
     if (data && data.length) {
       self.catalog = data.map(function (st) { return self._normalizeStation(st); });
+      self._applyLocalLogos(self.catalog); // v0.0.61: подменяем лого на локальные, если файлы уже скачаны
       self.logger.info('ZVUK-RADIO: каталог из кеша, станций: ' + data.length);
       return Promise.resolve(data);
     }
@@ -114,6 +118,7 @@ Radio.prototype.loadCatalogNative = function () {
     var seed = JSON.parse(fs.readFileSync(self.seedPath, 'utf8'));
     if (seed && seed.length) {
       self.catalog = seed.map(function (st) { return self._normalizeStation(st); });
+      self._applyLocalLogos(self.catalog); // v0.0.61
       self.logger.info('ZVUK-RADIO: каталог из seed, станций: ' + seed.length);
     }
   } catch (e) { /* нет seed */ }
@@ -127,6 +132,8 @@ Radio.prototype.loadCatalogNative = function () {
     return self._fetchCatalog().then(function (all) {
       if (all && all.length) {
         self.catalog = all;
+        self._applyLocalLogos(all);    // v0.0.61: локальные файлы, скачанные ранее
+        self._downloadLogos(all);      // v0.0.61: докачка недостающих лого на белой подложке (фон)
         try { var tmpP = self.cachePath + '.tmp'; fs.writeFileSync(tmpP, JSON.stringify(all, null, 2)); fs.renameSync(tmpP, self.cachePath); } catch (e) {} // v0.0.59: атомарная запись — обрыв питания не оставит битого каталога
         // v0.0.60: seed-страховка самообновляется — всегда свежая копия каталога
         try { fs.writeFileSync(self.seedPath, JSON.stringify(all, null, 2)); } catch (e) {}
@@ -165,6 +172,142 @@ Radio.prototype._normalizeStation = function (st, forcedType) {
     if (!st.image || !st.image.src) { st.image = { src: logo }; }
   }
   return st;
+};
+
+/* ---------- v0.0.61: белая подложка под логотипы ---------- */
+// Лого станций прозрачны и на тёмной решётке теряются. Решение: PNG скачивается,
+// ffmpeg кладёт его на белый квадрат 300x300 (scale с сохранением пропорций + pad),
+// файл живёт в icons/radio/, а станция получает локальный путь /albumart?sourceicon=...
+// Если ffmpeg или сеть дали сбой — остаётся родной CDN-адрес, ничего не ломается.
+
+Radio.prototype._logoFileFor = function (st) {
+  var id = String(st.id || st.name || 'x').replace(/[^0-9a-zA-Z_-]/g, '_');
+  return path.join(this.logoDir, id + '.png');
+};
+
+Radio.prototype._localLogoUrl = function (st) {
+  return '/albumart?sourceicon=music_service/zvuk/icons/radio/' + path.basename(this._logoFileFor(st));
+};
+
+// Синхронный проход: подменяем лого на локальный файл там, где он уже скачан
+Radio.prototype._applyLocalLogos = function (list) {
+  var self = this;
+  try { fs.mkdirSync(self.logoDir, { recursive: true }); } catch (e) {}
+  var n = 0;
+  list.forEach(function (st) {
+    if (!st) { return; }
+    if (st._logoLocal) { n++; return; }
+    var f = self._logoFileFor(st);
+    try {
+      if (fs.existsSync(f)) {
+        st.logo = self._localLogoUrl(st);
+        st._logoLocal = true;
+        n++;
+      }
+    } catch (e) {}
+  });
+  return n;
+};
+
+// Фоновая докачка недостающих логотипов — по одному, чтобы не душить сеть и CPU
+Radio.prototype._downloadLogos = function (list) {
+  var self = this;
+  if (self._logoStarted) { return; }
+  self._logoStarted = true;
+  try { fs.mkdirSync(self.logoDir, { recursive: true }); } catch (e) {}
+  var queue = list.filter(function (st) {
+    return st && !st._logoLocal && typeof st.logo === 'string' && /\.png(\?|$)/.test(st.logo);
+  });
+  if (!queue.length) { self.logger.info('ZVUK-RADIO: логотипы уже на белой подложке'); return; }
+  self.logger.info('ZVUK-RADIO: готовим белую подложку, логотипов в очереди: ' + queue.length);
+  var ok = 0, fail = 0;
+  var next = function () {
+    if (!queue.length) {
+      self.logger.info('ZVUK-RADIO: белая подложка готова, файлов: ' + ok + ', не удалось: ' + fail);
+      // сохраняем каталог с локальными путями — при следующем старте сеть не нужна
+      try {
+        var tmpP = self.cachePath + '.tmp';
+        fs.writeFileSync(tmpP, JSON.stringify(self.catalog, null, 2));
+        fs.renameSync(tmpP, self.cachePath);
+      } catch (e) {}
+      return;
+    }
+    var st = queue.shift();
+    var f = self._logoFileFor(st);
+    var tmp = f + '.tmp';
+    self._fetchFile(st.logo, tmp)
+      .then(function () { return self._padWhite(tmp, f); })
+      .then(function () {
+        try { fs.unlinkSync(tmp); } catch (e) {}
+        ok++;
+        st.logo = self._localLogoUrl(st);
+        st._logoLocal = true;
+        next();
+      })
+      .catch(function () {
+        try { fs.unlinkSync(tmp); } catch (e2) {}
+        fail++;
+        next();
+      });
+  };
+  next();
+};
+
+// Скачивание файла с redirects и таймаутом 12 с
+Radio.prototype._fetchFile = function (url, dest, tries) {
+  tries = tries || 3;
+  var self = this;
+  return new Promise(function (resolve, reject) {
+    try {
+      var mod = url.indexOf('https:') === 0 ? https : http;
+      var req = mod.get(url, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+          'Referer': 'https://zvuk.com/'
+        }
+      }, function (res) {
+        if (res.statusCode === 301 || res.statusCode === 302 || res.statusCode === 307) {
+          res.resume();
+          if (tries <= 0 || !res.headers.location) { reject(new Error('радио: redirect без адреса')); return; }
+          self._fetchFile(res.headers.location, dest, tries - 1).then(resolve, reject);
+          return;
+        }
+        if (res.statusCode !== 200) { res.resume(); reject(new Error('радио: HTTP ' + res.statusCode)); return; }
+        var ws = fs.createWriteStream(dest);
+        res.pipe(ws);
+        ws.on('finish', function () { ws.close(resolve); });
+        ws.on('error', reject);
+      });
+      req.setTimeout(12000, function () { req.destroy(new Error('радио: таймаут скачивания лого')); });
+      req.on('error', reject);
+    } catch (e) { reject(e); }
+  });
+};
+
+// ffmpeg: вписать картинку в белый квадрат 300x300 (внутренняя зона 272x272 — отступ по краям)
+Radio.prototype._padWhite = function (srcFile, dstFile) {
+  return new Promise(function (resolve, reject) {
+    var args = ['-y', '-loglevel', 'error', '-i', srcFile,
+      '-vf', 'scale=272:272:force_original_aspect_ratio=decrease,pad=300:300:(ow-iw)/2:(oh-ih)/2:white',
+      dstFile];
+    var child = spawn('ffmpeg', args, { detached: false });
+    var killed = false;
+    var timer = setTimeout(function () {
+      killed = true;
+      try { child.kill('SIGKILL'); } catch (e) {}
+      reject(new Error('радио: ffmpeg превысил таймаут на лого'));
+    }, 15000);
+    child.on('close', function (code) {
+      if (killed) { return; }
+      clearTimeout(timer);
+      if (code === 0) { resolve(); } else { reject(new Error('радио: ffmpeg ушёл с кодом ' + code)); }
+    });
+    child.on('error', function (e) {
+      if (killed) { return; }
+      clearTimeout(timer);
+      reject(e);
+    });
+  });
 };
 
 Radio.prototype._fetchCatalog = function () {
