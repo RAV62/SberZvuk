@@ -119,7 +119,7 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.32 запущен (фильтр состояния + догляд тегов)');
+  self.logger.info('ZVUK: плагин v0.0.33 запущен (броня таймеров MPD)');
 
   // v0.0.32: догляд тегов — независимая от фильтра защита от затирания MPD
   try { self._installTagWatcher(); } catch (e) { self.logger.error('ZVUK: tag watcher: ' + e); }
@@ -1234,7 +1234,8 @@ Zvuk.prototype._scheduleRetags = function () {
   self._retagTimers = [];
   [600, 1500, 3000].forEach(function (ms) {
     self._retagTimers.push(setTimeout(function () {
-      self._retagCurrent('план ' + ms + ' мс');
+      try { self._retagCurrent('план ' + ms + ' мс'); }
+      catch (e) { self.logger.error('ZVUK: плановый ретаг: ' + e); }
     }, ms));
   });
 };
@@ -1256,10 +1257,18 @@ Zvuk.prototype._retagSongid = function (songid, meta, reason) {
   if (meta.album) { cmds.push({ command: 'addtagid', parameters: [songid, 'album', meta.album] }); }
   if (!cmds.length) { return libQ.resolve(); }
   self.logger.info('ZVUK: ретаг трека (songid=' + songid + ', причина: ' + reason + ')');
-  return mpd.sendMpdCommandArray(cmds)
-    .then(function () { return self._fixQueue(songid, meta); })
-    .then(function () { return self._pushFixedState(); })
-    .fail(function (e) { self.logger.error('ZVUK: ретаг не удался: ' + e); });
+  try {
+    var res = mpd.sendMpdCommandArray(cmds);
+    // v0.0.33: MPD может быть ещё не готов — без промиса просто выходим
+    if (!res || typeof res.then !== 'function') { return libQ.resolve(); }
+    return res
+      .then(function () { return self._fixQueue(songid, meta); })
+      .then(function () { return self._pushFixedState(); })
+      .fail(function (e) { self.logger.error('ZVUK: ретаг не удался: ' + e); });
+  } catch (e) {
+    self.logger.warn('ZVUK: ретаг: MPD не готов (' + e + ')');
+    return libQ.resolve();
+  }
 };
 
 Zvuk.prototype._fixQueue = function (songid, meta) {
@@ -1306,8 +1315,15 @@ Zvuk.prototype._onMojibakeSeen = function () {
 Zvuk.prototype._installTagWatcher = function () {
   var self = this;
   if (self._tagWatchTimer) { clearInterval(self._tagWatchTimer); }
-  self._tagWatchTimer = setInterval(function () { self._watchTags(); }, 2000);
-  self.logger.info('ZVUK: догляд тегов включён (интервал 2 с)');
+  if (self._tagWatchFirst) { clearTimeout(self._tagWatchFirst); }
+  // v0.0.33: первый тик через 15 с — к этому моменту MPD-соединение заведено
+  self._tagWatchFirst = setTimeout(function () {
+    self._tagWatchTimer = setInterval(function () {
+      try { self._watchTags(); } catch (e) {}
+    }, 2000);
+    try { self._watchTags(); } catch (e) {}
+  }, 15000);
+  self.logger.info('ZVUK: догляд тегов включён (первый тик через 15 с, далее каждые 2 с)');
 };
 
 Zvuk.prototype._extractMpdSong = function (resp) {
@@ -1330,30 +1346,44 @@ Zvuk.prototype._watchTags = function () {
   var self = this;
   if (self._watchBusy) { return; }
   self._watchBusy = true;
-  var mpd = self.mpdPlugin;
-  if (!mpd || typeof mpd.sendMpdCommand !== 'function') {
-    self._watchBusy = false; return;
+  try {
+    var mpd = self.mpdPlugin;
+    if (!mpd || typeof mpd.sendMpdCommand !== 'function') {
+      self._watchBusy = false; return;
+    }
+    var res = mpd.sendMpdCommand('currentsong', []);
+    // v0.0.33: если MPD-соединения ещё нет, метод ядра возвращает undefined или бросает
+    if (!res || typeof res.then !== 'function') { self._watchBusy = false; return; }
+    res
+      .then(function (resp) {
+        self._watchBusy = false;
+        var cur = self._extractMpdSong(resp);
+        if (!cur || !cur.file || cur.file === self._radioStreamUrl) { return; }
+        var tid = self._streamToTrack[cur.file] || self._trackIdFromUri(cur.file);
+        var meta = tid ? self._metaCache[tid] : null;
+        if (!meta || !meta.title) { return; }
+        var need = !cur.Title || self._looksMojibake(cur.Title) ||
+          (meta.artist && cur.Artist && cur.Artist !== meta.artist);
+        if (!need) { return; }
+        self.logger.info('ZVUK: догляд: MPD затёр теги (songid=' + cur.Id + ') — вшиваем обратно');
+        return self._retagSongid(cur.Id, meta, 'догляд').fail(function () {});
+      })
+      .fail(function (e) {
+        self._watchBusy = false;
+        if (e) { self.logger.error('ZVUK: догляд: ' + e); }
+      })
+      .done(function () {}, function () {});
+  } catch (e) {
+    self._watchBusy = false;
+    // v0.0.33: MPD ещё не готов — молчим в лог, не чаще раза в минуту
+    var now = Date.now();
+    if (now - (self._lastWatchWarnAt || 0) > 60000) {
+      self._lastWatchWarnAt = now;
+      self.logger.warn('ZVUK: догляд: MPD ещё не готов (' + e + ')');
+    }
   }
-  mpd.sendMpdCommand('currentsong', [])
-    .then(function (resp) {
-      self._watchBusy = false;
-      var cur = self._extractMpdSong(resp);
-      if (!cur || !cur.file || cur.file === self._radioStreamUrl) { return; }
-      var tid = self._streamToTrack[cur.file] || self._trackIdFromUri(cur.file);
-      var meta = tid ? self._metaCache[tid] : null;
-      if (!meta || !meta.title) { return; }
-      var need = !cur.Title || self._looksMojibake(cur.Title) ||
-        (meta.artist && cur.Artist && cur.Artist !== meta.artist);
-      if (!need) { return; }
-      self.logger.info('ZVUK: догляд: MPD затёр теги (songid=' + cur.Id + ') — вшиваем обратно');
-      return self._retagSongid(cur.Id, meta, 'догляд').fail(function () {});
-    })
-    .fail(function (e) {
-      self._watchBusy = false;
-      if (e) { self.logger.error('ZVUK: догляд: ' + e); }
-    })
-    .done(function () {}, function () {});
 };
+
 // Обогащение состояния: очередь ссылается на service-ссылку или на поток —
 // в обоих случаях показываем настоящие название, исполнителя и обложку.
 Zvuk.prototype.getState = function () {
