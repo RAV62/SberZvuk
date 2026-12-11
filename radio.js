@@ -1,17 +1,14 @@
 'use strict';
 
 // v0.0.26: ветка «Радио» — каталог станций Звука и воспроизведение их потоков.
-// Прямые потоки (ICY) MPD играет нативно; для HLS поднимается локальный ffmpeg-мост.
-// v0.0.29: мост на TCP-сервере Node — ffmpeg льёт mp3 в stdout, Node раздаёт байты MPD.
-// Промис резолвится только после первых реальных аудиобайт; stderr собирается и
-// попадает в лог; без libmp3lame мост поднимается на AAC (ADTS).
+// Прямые потоки (ICY) MPD играет нативно; для HLS поднимается локальный ffmpeg-мост:
+// ffmpeg декодирует HLS и раздаёт MP3-поток на 127.0.0.1, который MPD ест без вопросов.
 
 var spawn = require('child_process').spawn;
 var fs = require('fs');
 var path = require('path');
 var https = require('https');
 var libQ = require('kew');
-var net = require('net');
 
 // v0.0.28: мост нативный Promise → kew. index.js вешает на промисы радио kew-методы
 // (.then/.fail), которых у нативного Promise нет — публичные методы отдают kew-промисы.
@@ -100,7 +97,7 @@ Radio.prototype.loadCatalogNative = function () {
     var raw = fs.readFileSync(self.cachePath, 'utf8');
     var data = JSON.parse(raw);
     if (data && data.length) {
-      self.catalog = self._normalizeList(data);
+      self.catalog = data;
       self.logger.info('ZVUK-RADIO: каталог из кеша, станций: ' + data.length);
       return Promise.resolve(data);
     }
@@ -110,7 +107,7 @@ Radio.prototype.loadCatalogNative = function () {
   try {
     var seed = JSON.parse(fs.readFileSync(self.seedPath, 'utf8'));
     if (seed && seed.length) {
-      self.catalog = self._normalizeList(seed);
+      self.catalog = seed;
       self.logger.info('ZVUK-RADIO: каталог из seed, станций: ' + seed.length);
     }
   } catch (e) { /* нет seed */ }
@@ -123,7 +120,7 @@ Radio.prototype.loadCatalogNative = function () {
     self.catalogFetched = true;
     return self._fetchCatalog().then(function (all) {
       if (all && all.length) {
-        self.catalog = self._normalizeList(all);
+        self.catalog = all;
         try { fs.writeFileSync(self.cachePath, JSON.stringify(all, null, 2)); } catch (e) {}
         self.logger.info('ZVUK-RADIO: каталог получен из сети, станций: ' + all.length);
         return all;
@@ -190,113 +187,119 @@ Radio.prototype.getStationNative = function (id) {
   });
 };
 
-/* ---------- ffmpeg-мост для HLS ---------- */
+/* ---------- ffmpeg-мост для HLS ----------
+   v0.0.30: локальный HTTP-сервер держит сам Node (MPD говорит по HTTP —
+   сырой TCP не годится, отсюда «Failed to decode» в 0.0.29). ffmpeg
+   перекодирует HLS в mp3 и льёт в stdout. Промис резолвится строго после
+   первых аудиобайт; stderr ffmpeg попадает в тост при неудаче. */
 
 Radio.prototype.startBridge = function (srcUrl) {
   var self = this;
   var port = self.nextPort;
   self.nextPort = self.nextPort >= 9950 ? 9901 : self.nextPort + 1;
-  return toKew(self.startBridgeNative(srcUrl, port));
-};
 
-// Пытаемся mp3 (libmp3lame); если кодека нет — повтор с AAC (ADTS).
-Radio.prototype.startBridgeNative = function (srcUrl, port) {
-  var self = this;
-  return self._bridgeAttempt(srcUrl, port, 'mp3').catch(function (err) {
-    var msg = err && err.message ? err.message : String(err);
-    if (msg.indexOf('libmp3lame') !== -1) {
-      self.logger.info('ZVUK-RADIO: libmp3lame недоступен, поднимаю мост на AAC (ADTS)');
-      return self._bridgeAttempt(srcUrl, port, 'aac');
-    }
-    throw err;
-  });
-};
-
-Radio.prototype._bridgeAttempt = function (srcUrl, port, enc) {
-  var self = this;
   return new Promise(function (resolve, reject) {
-    var stderrBuf = '';
-    var clients = [];
-    var firstChunk = null;
-    var started = false;
-    var done = false;
-    var child = null;
-    var server = null;
-    var guard = null;
-
-    function fail(msg) {
-      if (done) { return; }
-      done = true;
-      clearTimeout(guard);
-      try { if (child) { child.kill('SIGKILL'); } } catch (e) {}
-      for (var i = 0; i < clients.length; i++) { try { clients[i].destroy(); } catch (e) {} }
-      try { if (server) { server.close(); } } catch (e) {}
-      var tail = stderrBuf.split('\n').filter(Boolean).slice(-4).join(' | ');
-      reject(new Error(msg + (tail ? (': ' + tail) : '')));
-    }
+    var http = require('http');
+    var buf = [];
+    var bufLen = 0;
+    var subs = [];
+    var settled = false;
 
     function broadcast(chunk) {
-      if (!firstChunk) { firstChunk = chunk; }
-      for (var i = 0; i < clients.length; i++) {
-        try { clients[i].write(chunk); } catch (e) {}
+      buf.push(chunk);
+      bufLen += chunk.length;
+      while (bufLen > 131072 && buf.length) { bufLen -= buf[0].length; buf.shift(); }
+      for (var i = subs.length - 1; i >= 0; i--) {
+        try { subs[i].write(chunk); } catch (e) { subs.splice(i, 1); }
       }
     }
 
-    server = net.createServer(function (socket) {
-      socket.on('error', function () { try { socket.destroy(); } catch (e) {} });
-      if (firstChunk) { try { socket.write(firstChunk); } catch (e) {} }
-      clients.push(socket);
-    });
-    server.on('error', function (e) {
-      fail('радио: порт ' + port + ': ' + (e.code || e.message));
-    });
-    server.listen(port, '127.0.0.1', function () { launch(); });
-
-    function args() {
-      return (enc === 'aac')
-        ? ['-hide_banner', '-loglevel', 'warning', '-nostdin', '-i', srcUrl, '-c:a', 'aac', '-b:a', '192k', '-f', 'adts', 'pipe:1']
-        : ['-hide_banner', '-loglevel', 'warning', '-nostdin', '-i', srcUrl, '-c:a', 'libmp3lame', '-b:a', '192k', '-f', 'mp3', 'pipe:1'];
-    }
-
-    function launch() {
-      try { child = spawn('/usr/bin/ffmpeg', args(), { detached: false }); }
-      catch (e) {
-        try { child = spawn('ffmpeg', args(), { detached: false }); }
-        catch (e2) { fail('радио: не запустить ffmpeg: ' + e2.message); return; }
-      }
-      child.on('error', function (e) {
-        // двоичный файл не найден по абсолютному пути — пробуем из PATH (однократно)
-        if (child.ffmpegRetried) { fail('радио: ffmpeg недоступен: ' + e.message); return; }
-        child.ffmpegRetried = true;
-        try { child = spawn('ffmpeg', args(), { detached: false }); }
-        catch (e2) { fail('радио: ffmpeg недоступен: ' + e2.message); return; }
-        wireChild(child);
+    var server = http.createServer(function (req, res) {
+      res.writeHead(200, {
+        'Content-Type': 'audio/mpeg',
+        'Cache-Control': 'no-cache'
       });
-      wireChild(child);
-    }
+      for (var i = 0; i < buf.length; i++) { res.write(buf[i]); }
+      subs.push(res);
+      res.on('close', function () {
+        var k = subs.indexOf(res);
+        if (k !== -1) { subs.splice(k, 1); }
+      });
+      res.on('error', function () {});
+    });
 
-    function wireChild(c) {
-      c.stderr.on('data', function (d) { stderrBuf = (stderrBuf + d.toString()).slice(-2000); });
-      c.stdout.on('data', function (chunk) {
-        if (done) { return; }
-        broadcast(chunk);
-        if (!started) {
-          started = true;
-          clearTimeout(guard);
-          self.logger.info('ZVUK-RADIO: мост на порту ' + port + ' (' + enc + ') пошёл звук: ' + srcUrl);
-          resolve({ child: c, port: port, server: server, clients: clients, enc: enc });
+    server.on('error', function (e) {
+      if (!settled) { settled = true; reject(new Error('радио: локальный сервер не поднялся: ' + e.message)); }
+    });
+
+    server.listen(port, '127.0.0.1', function () {
+      self._spawnFfmpeg(srcUrl, {
+        broadcast: broadcast,
+        onReady: function (child) {
+          if (settled) { return; }
+          settled = true;
+          self.logger.info('ZVUK-RADIO: мост http://127.0.0.1:' + port + ' отдаёт аудио для ' + srcUrl);
+          resolve({ child: child, server: server, port: port, subs: subs });
+        },
+        onFail: function (err) {
+          if (settled) { return; }
+          settled = true;
+          try { server.close(); } catch (e) {}
+          reject(err);
         }
       });
-      c.on('exit', function (code) {
-        if (!started) { fail('радио: ffmpeg завершился (код ' + code + ')'); }
-        else { self.logger.info('ZVUK-RADIO: мост на порту ' + port + ' завершился'); }
-      });
-    }
-
-    guard = setTimeout(function () {
-      fail('радио: ffmpeg не пошёл звук за 12 с');
-    }, 12000);
+    });
   });
+};
+
+Radio.prototype._spawnFfmpeg = function (srcUrl, io) {
+  var self = this;
+  var spawn = require('child_process').spawn;
+  var base = ['-hide_banner', '-loglevel', 'error', '-i', srcUrl];
+  var variants = [
+    { args: base.concat(['-c:a', 'libmp3lame', '-b:a', '192k', '-f', 'mp3', 'pipe:1']), label: 'mp3' },
+    { args: base.concat(['-c:a', 'aac', '-b:a', '192k', '-f', 'adts', 'pipe:1']), label: 'aac' }
+  ];
+  var vi = 0;
+  var child = null;
+  var stderrAcc = [];
+  var started = false;
+
+  function attempt() {
+    stderrAcc = [];
+    var args = variants[vi].args;
+    try {
+      child = spawn('/usr/bin/ffmpeg', args, { detached: false });
+    } catch (e1) {
+      try { child = spawn('ffmpeg', args, { detached: false }); }
+      catch (e2) { io.onFail(new Error('радио: ffmpeg не найден')); return; }
+    }
+    child.on('error', function (e3) { io.onFail(new Error('радио: не запустить ffmpeg: ' + e3.message)); });
+    child.stderr.on('data', function (d) {
+      stderrAcc.push(String(d));
+      if (stderrAcc.join('').length > 2000) { stderrAcc.splice(0, 10); }
+    });
+    child.stdout.on('data', function (d) {
+      io.broadcast(d);
+      if (!started) { started = true; io.onReady(child); }
+    });
+    child.on('exit', function (code) {
+      if (!started) {
+        var all = stderrAcc.join('');
+        if (code !== 0 && /libmp3lame/i.test(all) && vi < variants.length - 1) {
+          vi += 1;
+          self.logger.warn('ZVUK-RADIO: libmp3lame недоступен, переключаюсь на AAC');
+          attempt();
+          return;
+        }
+        var tail = all.split('\n').slice(-6).join(' ').trim();
+        io.onFail(new Error('радио: ffmpeg завершился (код ' + code + '): ' + (tail || 'нет вывода')));
+        return;
+      }
+      self.logger.info('ZVUK-RADIO: ffmpeg завершился (код ' + code + '): ' + stderrAcc.join('').slice(-300));
+    });
+  }
+  attempt();
 };
 
 Radio.prototype.stopAllBridges = function () {
@@ -304,51 +307,12 @@ Radio.prototype.stopAllBridges = function () {
   var ids = Object.keys(self.bridges);
   ids.forEach(function (k) {
     var b = self.bridges[k];
-    try { if (b.child) { b.child.kill('SIGKILL'); } } catch (e) {}
-    (b.clients || []).forEach(function (s) { try { s.destroy(); } catch (e) {} });
-    try { if (b.server) { b.server.close(); } } catch (e) {}
+    try { b.child.kill('SIGKILL'); } catch (e) {}
+    try { b.server.close(); } catch (e) {}
+    try { (b.subs || []).forEach(function (r) { try { r.end(); } catch (e) {} }); } catch (e) {}
     delete self.bridges[k];
   });
   return ids.length;
-};
-
-/* ---------- Нормализация картинок станций ---------- */
-
-Radio.prototype._normalizeStation = function (st) {
-  if (!st || typeof st !== 'object' || st.image) {
-    if (st && st.image && st.image.src) { return st; }
-    if (st && !st.image) { /* продолжаем */ } else { return st; }
-  }
-  var cands = [];
-  if (typeof st.image === 'string') { cands.push(st.image); }
-  if (st.image && st.image.src) { cands.push(st.image.src); }
-  if (st.logo) {
-    if (typeof st.logo === 'string') { cands.push(st.logo); }
-    else if (st.logo && st.logo.src) { cands.push(st.logo.src); }
-  }
-  if (Array.isArray(st.images)) {
-    st.images.forEach(function (im) {
-      if (typeof im === 'string') { cands.push(im); }
-      else if (im && im.url) { cands.push(im.url); }
-      else if (im && im.src) { cands.push(im.src); }
-    });
-  }
-  if (st.cover && st.cover.src) { cands.push(st.cover.src); }
-  if (typeof st.picture === 'string') { cands.push(st.picture); }
-  if (typeof st.avatar === 'string') { cands.push(st.avatar); }
-  for (var i = 0; i < cands.length; i++) {
-    if (typeof cands[i] === 'string' && cands[i].indexOf('http') === 0) {
-      st.image = { src: cands[i] };
-      break;
-    }
-  }
-  return st;
-};
-
-Radio.prototype._normalizeList = function (list) {
-  if (!Array.isArray(list)) { return list; }
-  for (var i = 0; i < list.length; i++) { list[i] = this._normalizeStation(list[i]); }
-  return list;
 };
 
 /* ---------- Ссылка на воспроизведение ---------- */
@@ -370,9 +334,6 @@ Radio.prototype.resolveStreamNative = function (station) {
   return self.startBridge(src).then(function (b) {
     self.bridges[String(station.id)] = b;
     return 'http://127.0.0.1:' + b.port + '/zvuk-radio';
-  }, function (e) {
-    self.logger.error('ZVUK-RADIO: мост не поднялся для ' + src + ': ' + (e && e.message || e));
-    throw e;
   });
 };
 
