@@ -85,6 +85,14 @@ function Zvuk(context) {
   self._bookChapterPath = '/data/configuration/music_service/zvuk/book_chapters.json';
   self._bookMeta = {};
   self._bookMetaPath = '/data/configuration/music_service/zvuk/book_meta.json';
+  // v0.0.53: закладки книг — «книга → глава → позиция», resume с откатом
+  self._bookMarks = {};
+  self._bookMarksPath = '/data/configuration/music_service/zvuk/book_marks.json';
+  self._bmLastStatus = null;
+  self._bmLastTrackId = null;
+  self._bmLastSeek = null;
+  self._bmTimer = null;
+  self._bmCleanTimer = null;
   self._bookBridgeActive = false;
   // v0.0.34: последний запущенный трек — резерв опознания для догляда
   self._lastLaunchedTrackId = null;
@@ -130,6 +138,13 @@ Zvuk.prototype.onVolumioStart = function () {
   } catch (e) { self.logger.error('ZVUK: реестр глав: ' + e); }
 
   defer.resolve({});
+    // v0.0.53: восстановление закладок книг — переживают перезапуск и выключение питания
+  try {
+    self._loadMarks();
+    var nm = Object.keys(self._bookMarks).length;
+    if (nm) { self.logger.info('ZVUK: закладки книг восстановлены (' + nm + ')'); }
+  } catch (e) { self.logger.warn('ZVUK: закладки не восстановились: ' + e); }
+
   return defer.promise;
 };
 
@@ -143,7 +158,14 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.52 запущен (мост книг: строка-ссылка + реестр глав; дубль книги убран из альбома)');
+  self.logger.info('ZVUK: плагин v0.0.53 запущен (мост книг: строка-ссылка + реестр глав; закладки книг с resume)');
+  // v0.0.53: автосейв места книги раз в 10 с + чистка закладок раз в час
+  if (self._bmTimer) { clearInterval(self._bmTimer); }
+  self._bmTimer = setInterval(function () { try { self._bookmarkTick(); } catch (e) {} }, 10000);
+  if (self._bmCleanTimer) { clearInterval(self._bmCleanTimer); }
+  var selfBm = self;
+  setTimeout(function () { try { selfBm._cleanupMarks(); } catch (e) {} }, 20000);
+  self._bmCleanTimer = setInterval(function () { try { selfBm._cleanupMarks(); } catch (e) {} }, 3600000);
 
   // v0.0.32: догляд тегов — независимая от фильтра защита от затирания MPD
   try { self._installTagWatcher(); } catch (e) { self.logger.error('ZVUK: tag watcher: ' + e); }
@@ -165,6 +187,10 @@ Zvuk.prototype.onStop = function () {
   var self = this;
   var defer = libQ.defer();
 
+  // v0.0.53: сохраняем место книги и гасим таймеры закладок
+  try { self._saveBookmarkNow(); } catch (e) {}
+  try { if (self._bmTimer) { clearInterval(self._bmTimer); self._bmTimer = null; } } catch (e) {}
+  try { if (self._bmCleanTimer) { clearInterval(self._bmCleanTimer); self._bmCleanTimer = null; } } catch (e) {}
   // Убираем источник из сетки, когда плагин остановлен
   self.commandRouter.volumioRemoveBrowseSources('zvuk');
   // v0.0.26: гасим ffmpeg-мосты радио
@@ -607,7 +633,7 @@ Zvuk.prototype._applyBookMeta = function (item) {
   if (!bm) { return item; }
   var artist = item.artist ? String(item.artist).trim() : '';
   var wasVA = !artist || /^various artists$/i.test(artist);
-  // v0.0.52: первый столбец (исполнитель) — название книги, как в 0.0.40;
+  // v0.0.53: первый столбец (исполнитель) — название книги, как в 0.0.40;
   // дубль убран из второго столбца — альбом главы не подменяем названием книги
   if (wasVA) { item.artist = bm.album || item.artist; }
   if (bm.album) { item.album = ''; }
@@ -802,7 +828,7 @@ Zvuk.prototype._getBookChapters = function (bookId) {
       // v0.0.37/0.0.38: помечаем главы при любом обращении — browse и explodeUri,
       // реестр жив на диске, мост включается с первого раза
       var self0 = self;
-      var bmeta = { album: fixMojibake(b.title || 'Книга'), albumart: cover(b) };
+      var bmeta = { album: fixMojibake(b.title || 'Книга'), albumart: cover(b), bookId: String(bookId) }; // v0.0.53
       ids.forEach(function (id) {
         self0._bookChapters[id] = true;
         self0._bookMeta[id] = bmeta;
@@ -813,6 +839,175 @@ Zvuk.prototype._getBookChapters = function (bookId) {
         require('fs').writeFileSync(self0._bookMetaPath, JSON.stringify(self0._bookMeta));
       } catch (e) {}
       return { title: b.title || 'Книга', itemIds: ids };
+    });
+};
+
+
+// ---------- v0.0.53: закладки книг (resume) ----------
+
+// Чтение закладок с диска
+Zvuk.prototype._loadMarks = function () {
+  var self = this;
+  try {
+    if (fs.existsSync(self._bookMarksPath)) {
+      var saved = JSON.parse(fs.readFileSync(self._bookMarksPath, 'utf8'));
+      if (saved && typeof saved === 'object') { self._bookMarks = saved; }
+    }
+  } catch (e) {
+    self.logger.warn('ZVUK: закладки не прочитались: ' + e);
+    self._bookMarks = {};
+  }
+};
+
+// Атомарная запись: временный файл + переименование — выключение питания не оставит битого JSON
+Zvuk.prototype._saveMarks = function () {
+  var self = this;
+  try {
+    fs.mkdirSync(path.dirname(self._bookMarksPath), { recursive: true });
+    var tmp = self._bookMarksPath + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(self._bookMarks));
+    fs.renameSync(tmp, self._bookMarksPath);
+  } catch (e) { self.logger.warn('ZVUK: закладки не сохранились: ' + e); }
+};
+
+// Мгновенное сохранение текущего места книги
+Zvuk.prototype._saveBookmarkNow = function () {
+  var self = this;
+  var tid = String(self._lastLaunchedTrackId || '');
+  if (!tid || !self._bookChapters[tid]) { return; }
+  var meta = self._bookMeta[tid] || {};
+  var bookId = meta.bookId;
+  if (!bookId) {
+    self.logger.info('ZVUK: закладка не пишется — у главы нет bookId (откройте книгу заново, реестр обновится)');
+    return;
+  }
+  var state = null;
+  try { state = self.commandRouter.stateMachine.getState(); } catch (e) { return; }
+  var seekS = (state && typeof state.seek === 'number') ? state.seek : null;
+  if (seekS === null) { return; }
+  if (seekS > 100000) { seekS = seekS / 1000; } // мс → с
+  if (seekS < 1) { seekS = 0; }
+  var item = self._metaCache[tid] || {};
+  self._bookMarks[bookId] = {
+    chapterId: tid,
+    seek: Math.floor(seekS),
+    bookTitle: meta.album || item.album || '',
+    chapterTitle: item.title || (state && state.name) || '',
+    updatedAt: Date.now()
+  };
+  self._bmLastSeek = Math.floor(seekS);
+  self._saveMarks();
+};
+
+// Тик автосейва (раз в 10 с): пишет только при сдвиге позиции, ловит переход в паузу/стоп
+Zvuk.prototype._bookmarkTick = function () {
+  var self = this;
+  var tid = self._lastLaunchedTrackId ? String(self._lastLaunchedTrackId) : null;
+  var isBook = tid && self._bookChapters[tid];
+  var status = null, seekS = null;
+  try {
+    var state = self.commandRouter.stateMachine.getState();
+    status = state && state.status;
+    if (state && typeof state.seek === 'number') {
+      seekS = state.seek;
+      if (seekS > 100000) { seekS = seekS / 1000; } // мс → с
+    }
+  } catch (e) {}
+  // переход из игры в паузу/стоп — мгновенно пишем последнее известное место
+  if (isBook && status !== 'play' && self._bmLastStatus === 'play' &&
+      self._bmLastTrackId === tid && self._bmLastSeek !== null) {
+    var meta0 = self._bookMeta[tid] || {};
+    if (meta0.bookId) {
+      self._bookMarks[meta0.bookId] = {
+        chapterId: tid, seek: self._bmLastSeek,
+        bookTitle: meta0.album || '', chapterTitle: '',
+        updatedAt: Date.now()
+      };
+      self._saveMarks();
+      self.logger.info('ZVUK: закладка — пауза/стоп на ' + self._bmLastSeek + ' с');
+    }
+  }
+  if (isBook && status === 'play' && seekS !== null && seekS >= 1) {
+    if (self._bmLastSeek === null || Math.abs(seekS - self._bmLastSeek) >= 2) {
+      self._saveBookmarkNow();
+      self.logger.info('ZVUK: закладка — ' + Math.floor(seekS) + ' с');
+    }
+    self._bmLastSeek = Math.floor(seekS);
+  }
+  self._bmLastStatus = status;
+  self._bmLastTrackId = tid;
+};
+
+// Очередь книги начинается с закладочной главы, дальше по порядку
+Zvuk.prototype._applyBookmarkOrder = function (items, bookId) {
+  var self = this;
+  var mark = self._bookMarks[bookId];
+  if (!mark || !items || items.length < 2) { return items; }
+  var idxAt = -1;
+  for (var i = 0; i < items.length; i++) {
+    var tid = self._trackIdFromUri(items[i] && items[i].uri);
+    if (tid && String(tid) === String(mark.chapterId)) { idxAt = i; break; }
+  }
+  if (idxAt < 0) {
+    self.logger.info('ZVUK: закладка протухла (главы нет в книге) — запись удаляется');
+    delete self._bookMarks[bookId];
+    self._saveMarks();
+    return items;
+  }
+  if (idxAt === 0) { return items; }
+  self.logger.info('ZVUK: resume книги — очередь начинается с главы-закладки («' +
+    (mark.chapterTitle || mark.chapterId) + '»)');
+  return items.slice(idxAt).concat(items.slice(0, idxAt));
+};
+
+// После старта главы: если это закладочная глава книги — seek с откатом 0–15 с
+Zvuk.prototype._maybeSeekResume = function (trackId) {
+  var self = this;
+  try {
+    var tid = String(trackId || '');
+    var meta = self._bookMeta[tid] || {};
+    var bookId = meta.bookId;
+    if (!bookId) { return; }
+    var mark = self._bookMarks[bookId];
+    if (!mark || String(mark.chapterId) !== tid || !(mark.seek > 0)) { return; }
+    var back = Math.floor(Math.random() * 16); // откат 0–15 с
+    var target = Math.max(0, mark.seek - back);
+    self.logger.info('ZVUK: закладка книги — resume с ' + target + ' с (сохранено ' + mark.seek + ' с, откат ' + back + ' с)');
+    var mpd = self.mpdPlugin || self.commandRouter.pluginManager.getPlugin('music_service', 'mpd');
+    setTimeout(function () {
+      try {
+        if (mpd && typeof mpd.sendMpdCommand === 'function') {
+          mpd.sendMpdCommand('seek 0 ' + target, []);
+        }
+      } catch (e) {}
+    }, 700);
+  } catch (e) { self.logger.warn('ZVUK: resume книги не удался: ' + e); }
+};
+
+// Чистка: сверка с сердечками (список «Книги»), лимит 500 записей
+Zvuk.prototype._cleanupMarks = function () {
+  var self = this;
+  return self._getCollectionBooks()
+    .then(function (books) {
+      var alive = {};
+      (books || []).forEach(function (b) {
+        if (b && b.id !== undefined) { alive[String(b.id)] = true; }
+      });
+      var changed = false;
+      Object.keys(self._bookMarks).forEach(function (k) {
+        if (!alive[k]) { delete self._bookMarks[k]; changed = true; }
+      });
+      var keys = Object.keys(self._bookMarks).sort(function (a, b) {
+        return (self._bookMarks[a].updatedAt || 0) - (self._bookMarks[b].updatedAt || 0);
+      });
+      while (keys.length > 500) { delete self._bookMarks[keys.shift()]; changed = true; }
+      if (changed) {
+        self._saveMarks();
+        self.logger.info('ZVUK: чистка закладок — убраны книги вне сердечек (осталось ' + Object.keys(self._bookMarks).length + ')');
+      }
+    })
+    .fail(function (e) {
+      self.logger.info('ZVUK: чистка закладок отложена (сердечки не получены: ' + e + ')');
     });
 };
 
@@ -1095,6 +1290,7 @@ Zvuk.prototype.clearAddPlayTrack = function (cmd) {
           self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
           return mpd.sendMpdCommand('play', []);
         })
+        .then(function () { self._maybeSeekResume(trackId); }) // v0.0.53: resume книги с откатом
         .then(function () { self._scheduleRetags(); defer.resolve({}); })
         .fail(function (e) { defer.reject(e); });
     })
@@ -1167,6 +1363,7 @@ Zvuk.prototype._playRadio = function (track, defer) {
 
 Zvuk.prototype.pause = function () {
   var self = this;
+  try { self._saveBookmarkNow(); } catch (e) {} // v0.0.53: место книги
   self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
   return self.mpdPlugin.pause();
 };
@@ -1179,18 +1376,21 @@ Zvuk.prototype.resume = function () {
 
 Zvuk.prototype.stop = function () {
   var self = this;
+  try { self._saveBookmarkNow(); } catch (e) {} // v0.0.53: место книги
   self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
   return self.mpdPlugin.stop();
 };
 
 Zvuk.prototype.next = function () {
   var self = this;
+  try { self._saveBookmarkNow(); } catch (e) {} // v0.0.53: место книги
   self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
   return self.mpdPlugin.next();
 };
 
 Zvuk.prototype.previous = function () {
   var self = this;
+  try { self._saveBookmarkNow(); } catch (e) {} // v0.0.53: место книги
   self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
   return self.mpdPlugin.previous();
 };
@@ -2017,6 +2217,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
         return self._getTracksMeta(res.itemIds).then(function (items) {
           items.sort(chapterCompare); // v0.0.25: главы по порядку
           items.forEach(function (i) { self._rememberMeta(i); });
+          items = self._applyBookmarkOrder(items, bookId); // v0.0.53: resume книги
           defer.resolve({
             navigation: {
               prev: { uri: 'zvuk/books' },

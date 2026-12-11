@@ -30,7 +30,7 @@ function Radio(logger, plugin) {
   this.nextPort = 9901;
   this.bookBridge = null;      // v0.0.38: мост главы книги
   // v0.0.39: отпечаток версии — мгновенно видно, какая сборка на устройстве
-  this.logger.info('ZVUK-RADIO: модуль v0.0.52 (мост отдаёт строку-ссылку)');
+  this.logger.info('ZVUK-RADIO: модуль v0.0.53 (мост отдаёт строку-ссылку)');
 }
 
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -430,7 +430,7 @@ Radio.prototype.startCleanBridge = function (srcUrl) {
       });
     }));
   };
-  // v0.0.52: сначала прозрачный прокси с Range (перемотка работает нативно);
+  // v0.0.53: сначала прозрачный прокси с Range (перемотка работает нативно);
   // если прокси не применился (нет Range, не mp3, нет ответа) — прежняя ffmpeg-цепочка
   if (self.startBookProxy) {
     return toKew(self.startBookProxy(srcUrl).then(function (r) {
@@ -457,7 +457,7 @@ Radio.prototype.stopAllBridges = function () {
   return ids.length;
 };
 
-// v0.0.52: прозрачный прокси главы с поддержкой Range.
+// v0.0.53: прозрачный прокси главы с поддержкой Range.
 // MPD при перемотке разрывает соединение и открывает новое с 'Range: bytes=X-';
 // труба ffmpeg отвечала 200 без Content-Range — MPD ждал байты с запрошенного
 // смещения, которые никогда не придут, и воспроизведение зависало.
@@ -467,7 +467,7 @@ Radio.prototype.stopAllBridges = function () {
 Radio.prototype.startBookProxy = function (srcUrl) {
   var self = this;
   return new Promise(function (resolve, reject) {
-    var port = self.nextPort; // v0.0.52: свой порт — как у моста
+    var port = self.nextPort; // v0.0.53: свой порт — как у моста
     self.nextPort = self.nextPort >= 9950 ? 9901 : self.nextPort + 1;
     var up = (srcUrl.indexOf('https://') === 0) ? https : http;
     var guard = setTimeout(function () {
@@ -580,7 +580,7 @@ Radio.prototype.startBookProxy = function (srcUrl) {
       self.bookBridge = {
         server: server, port: port, mime: mime,
         abort: function () { try { if (currentUp) { currentUp.abort(); } } catch (e) {} }
-      }; // v0.0.52: под общим надзором stopBookBridge
+      }; // v0.0.53: под общим надзором stopBookBridge
       server.listen(port, '127.0.0.1', function () {
         closed = false;
         armIdle();
@@ -600,7 +600,7 @@ Radio.prototype.stopBookBridge = function () {
   self.bookBridge = null;
   try { if (b.server) { b.server.close(); } } catch (e) {}
   try { if (b.child) { b.child.kill('SIGKILL'); } } catch (e) {}
-  try { if (b.abort) { b.abort(); } } catch (e) {} // v0.0.52: прокси — рвём upstream
+  try { if (b.abort) { b.abort(); } } catch (e) {} // v0.0.53: прокси — рвём upstream
   self.logger.info('ZVUK-BOOK: прежний мост остановлен');
 };
 
