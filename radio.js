@@ -295,6 +295,116 @@ Radio.prototype.startBridge = function (srcUrl) {
   });
 };
 
+
+/* ---------- v0.0.35: мост-пропускник для глав книг ---------- */
+// ffmpeg копирует поток как есть (-c copy) и вырезает метаданные (-map_metadata -1):
+// битые ID3-теги (CP1251) физически не доходят до MPD, а качество звука не меняется.
+// Если копия в mp3-контейнер не подходит (источник aac/m4a) — копия в adts,
+// и последним рубежом перекодирование в mp3 (как у радио).
+
+Radio.prototype.startCleanBridge = function (srcUrl) {
+  var self = this;
+  var port = self.nextPort;
+  self.nextPort = self.nextPort >= 9950 ? 9901 : self.nextPort + 1;
+
+  var attempt = function (codec) {
+    return new Promise(function (resolve, reject) {
+      var bin = '/usr/bin/ffmpeg';
+      var args = [
+        '-hide_banner', '-loglevel', 'error',
+        '-i', srcUrl,
+        '-map_metadata', '-1',
+        '-codec:a', codec.name,
+        codec.br ? '-b:a' : null, codec.br || null,
+        '-f', codec.fmt,
+        'pipe:1'
+      ].filter(function (x) { return x !== null; });
+      var done = false;
+      var clients = [];
+      var pending = [];
+      var pendingBytes = 0;
+      var stderrTail = '';
+      var server = null;
+      var child = null;
+      var guard = setTimeout(function () {
+        if (done) { return; }
+        done = true;
+        try { server.close(); } catch (e) {}
+        try { child.kill('SIGKILL'); } catch (e) {}
+        reject(new Error('книга: ffmpeg не отдал звук за 15 с' + (stderrTail ? ': ' + stderrTail : '')));
+      }, 15000);
+
+      var finish = function () {
+        if (done) { return; }
+        done = true;
+        clearTimeout(guard);
+        self.logger.info('ZVUK-BOOK: мост (' + codec.label + ') на порту ' + port);
+        resolve({ child: child, server: server, port: port, mime: codec.mime });
+      };
+
+      var fail = function (err) {
+        if (done) { return; }
+        done = true;
+        clearTimeout(guard);
+        try { server.close(); } catch (e) {}
+        try { child.kill('SIGKILL'); } catch (e) {}
+        reject(err);
+      };
+
+      try {
+        server = http.createServer(function (req, res) {
+          res.writeHead(200, { 'Content-Type': codec.mime, 'Cache-Control': 'no-cache', 'Connection': 'close' });
+          for (var i = 0; i < pending.length; i++) { res.write(pending[i]); }
+          pending = []; pendingBytes = 0;
+          clients.push(res);
+          res.on('close', function () {
+            var idx = clients.indexOf(res);
+            if (idx !== -1) { clients.splice(idx, 1); }
+          });
+        });
+        server.on('error', function (e) { fail(new Error('книга: порт ' + port + ': ' + e.message)); });
+        server.listen(port, '127.0.0.1');
+      } catch (e) { fail(e); return; }
+
+      try {
+        child = spawn(bin, args, { detached: false });
+      } catch (e) {
+        try { child = spawn('ffmpeg', args, { detached: false }); } catch (e2) { fail(e2); return; }
+      }
+
+      child.stdout.on('data', function (chunk) {
+        if (clients.length) {
+          for (var i = 0; i < clients.length; i++) { try { clients[i].write(chunk); } catch (e) {} }
+        } else if (pendingBytes < 16 * 1024 * 1024) {
+          pending.push(chunk);
+          pendingBytes += chunk.length;
+        }
+        finish();
+      });
+      child.stderr.on('data', function (c) {
+        stderrTail = (stderrTail + c.toString()).slice(-800);
+      });
+      child.on('error', function (e) { fail(new Error('книга: ffmpeg: ' + e.message)); });
+      child.on('exit', function (code) {
+        clients.forEach(function (res) { try { res.end(); } catch (e) {} });
+        if (!done) { fail(new Error('книга: ffmpeg завершился (код ' + code + ')' + (stderrTail ? ': ' + stderrTail : ''))); }
+        else { self.logger.info('ZVUK-BOOK: мост на порту ' + port + ' завершился'); }
+      });
+    });
+  };
+
+  var copyMp3 = { name: 'copy', br: null, fmt: 'mp3', mime: 'audio/mpeg', label: 'копия mp3' };
+  var copyAac = { name: 'copy', br: null, fmt: 'adts', mime: 'audio/aac', label: 'копия aac' };
+  var reMp3 = { name: 'libmp3lame', br: '192k', fmt: 'mp3', mime: 'audio/mpeg', label: 'mp3 192k' };
+  return attempt(copyMp3).catch(function (e1) {
+    self.logger.warn('ZVUK-BOOK: копия в mp3 не пошла: ' + e1.message + ' — пробую копию aac');
+    return attempt(copyAac).catch(function (e2) {
+      self.logger.warn('ZVUK-BOOK: копия aac не пошла: ' + e2.message + ' — перекодирую в mp3');
+      return attempt(reMp3);
+    });
+  });
+};
+
 Radio.prototype.stopAllBridges = function () {
   var self = this;
   var ids = Object.keys(self.bridges);
