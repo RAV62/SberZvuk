@@ -154,7 +154,7 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.58 запущен (мост книг: строка-ссылка + реестр глав; закладки книг + строки запуска; независимая загрузка + атомарные записи)');
+  self.logger.info('ZVUK: плагин v0.0.60 запущен (мост книг: строка-ссылка + реестр глав; закладки книг + строки запуска; независимая загрузка + атомарные записи)');
 
   // v0.0.55: автосейв закладок — раз в 10 с, пишет только при сдвиге позиции
   try { self._bookMarksTick(); } catch (e) {}
@@ -2325,15 +2325,31 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
         });
       });
   } else if (uri === 'zvuk/radio') {
-    // v0.0.26: каталог радиостанций
-    self.radio.loadCatalog()
+    // v0.0.60: корень радио — две папки, каталог разделён через BroadcastType
+    defer.resolve({
+      navigation: {
+        prev: { uri: 'zvuk' },
+        lists: [{
+          title: 'Радио',
+          availableListViews: ['list'],
+          items: [
+            { service: 'zvuk', type: 'folder', title: 'FM-радио', icon: 'fa fa-broadcast-tower', uri: 'zvuk/radio/group/fm' },
+            { service: 'zvuk', type: 'folder', title: 'Цифровые станции', icon: 'fa fa-satellite-dish', uri: 'zvuk/radio/group/digital' }
+          ]
+        }]
+      }
+    });
+  } else if (uri === 'zvuk/radio/group/fm' || uri === 'zvuk/radio/group/digital') {
+    // v0.0.60: список станций группы
+    var group = uri === 'zvuk/radio/group/fm' ? 'fm' : 'digital';
+    self.radio.getGroup(group)
       .then(function (cat) {
         var items = cat.map(function (st) {
           var nm = st.name || 'Радио';
           var dash = nm.indexOf(' - ');
           var title = dash > 0 ? nm.slice(0, dash) : nm;
           var artist = dash > 0 ? nm.slice(dash + 3) : 'Радио';
-          var art = st.image && st.image.src ? st.image.src : undefined;
+          var art = st.logo || (st.image && st.image.src) || undefined;
           return {
             service: 'zvuk',
             type: 'song',
@@ -2354,16 +2370,16 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
         }
         defer.resolve({
           navigation: {
-            prev: { uri: 'zvuk' },
-            lists: [{ title: 'Радио', availableListViews: ['grid', 'list'], items: items }]
+            prev: { uri: 'zvuk/radio' },
+            lists: [{ title: group === 'fm' ? 'FM-радио' : 'Цифровые станции', availableListViews: ['grid', 'list'], items: items }]
           }
         });
       })
       .fail(function (e) {
-        self.logger.error('ZVUK: radio catalog failed: ' + e);
+        self.logger.error('ZVUK: radio group failed: ' + e);
         defer.resolve({
           navigation: {
-            prev: { uri: 'zvuk' },
+            prev: { uri: 'zvuk/radio' },
             lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
           }
         });

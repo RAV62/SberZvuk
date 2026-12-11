@@ -31,7 +31,7 @@ function Radio(logger, plugin) {
   this.nextPort = 9901;
   this.bookBridge = null;      // v0.0.38: мост главы книги
   // v0.0.39: отпечаток версии — мгновенно видно, какая сборка на устройстве
-  this.logger.info('ZVUK-RADIO: модуль v0.0.59 (запрос = книжный gql, атомарный кеш)');
+  this.logger.info('ZVUK-RADIO: модуль v0.0.60 (каталог двумя запросами: fm + digital)')
 }
 
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -103,7 +103,7 @@ Radio.prototype.loadCatalogNative = function () {
     var raw = fs.readFileSync(self.cachePath, 'utf8');
     var data = JSON.parse(raw);
     if (data && data.length) {
-      self.catalog = data;
+      self.catalog = data.map(function (st) { return self._normalizeStation(st); });
       self.logger.info('ZVUK-RADIO: каталог из кеша, станций: ' + data.length);
       return Promise.resolve(data);
     }
@@ -113,7 +113,7 @@ Radio.prototype.loadCatalogNative = function () {
   try {
     var seed = JSON.parse(fs.readFileSync(self.seedPath, 'utf8'));
     if (seed && seed.length) {
-      self.catalog = seed;
+      self.catalog = seed.map(function (st) { return self._normalizeStation(st); });
       self.logger.info('ZVUK-RADIO: каталог из seed, станций: ' + seed.length);
     }
   } catch (e) { /* нет seed */ }
@@ -128,7 +128,9 @@ Radio.prototype.loadCatalogNative = function () {
       if (all && all.length) {
         self.catalog = all;
         try { var tmpP = self.cachePath + '.tmp'; fs.writeFileSync(tmpP, JSON.stringify(all, null, 2)); fs.renameSync(tmpP, self.cachePath); } catch (e) {} // v0.0.59: атомарная запись — обрыв питания не оставит битого каталога
-        var withImg = all.filter(function (s) { return s && s.image && s.image.src; }).length; // v0.0.59
+        // v0.0.60: seed-страховка самообновляется — всегда свежая копия каталога
+        try { fs.writeFileSync(self.seedPath, JSON.stringify(all, null, 2)); } catch (e) {}
+        var withImg = all.filter(function (s) { return s && s.logo; }).length; // v0.0.59/60: счётчик по полю logo из новой выкачки
         self.logger.info('ZVUK-RADIO: каталог получен из сети, станций: ' + all.length + ', с логотипами: ' + withImg);
         return all;
       }
@@ -150,10 +152,47 @@ Radio.prototype.loadCatalogNative = function () {
   return fetchAll();
 };
 
+// v0.0.60: нормализация станции — тип по id (FM — малые, цифровые — крупные)
+// и логотип из radioLogoColored (поля image у станций не существует).
+Radio.prototype._normalizeStation = function (st, forcedType) {
+  if (!st) { return st; }
+  var id = parseInt(st.id, 10) || 0;
+  if (!st.type) { st.type = forcedType || (id >= 100000 ? 'digital' : 'fm'); }
+  var logo = (st.radioLogoColored && (st.radioLogoColored.png || st.radioLogoColored.svg)) ||
+             (st.radioLogoBlack && st.radioLogoBlack.png) || null;
+  if (logo) {
+    st.logo = logo;
+    if (!st.image || !st.image.src) { st.image = { src: logo }; }
+  }
+  return st;
+};
+
 Radio.prototype._fetchCatalog = function () {
   var self = this;
+  // v0.0.60: enum BroadcastType вскрыт — значения fm/digital;
+  // обе группы выкачиваются одной страницей (first: 300), без пагинации и пауз.
+  var FIELDS = 'id name source metaDataUrl radioLogoColored { png } radioLogoBlack { png } radioLogoWhite { svg }';
+  function one(type) {
+    var q = '{ radioStations(first: 300, broadcastType: ' + type + ') { ' + FIELDS + ' } }';
+    return self.gql(q).then(function (data) {
+      return (data.radioStations || []).map(function (st) { return self._normalizeStation(st, type); });
+    });
+  }
+  return Promise.all([one('fm'), one('digital')]).then(function (r) {
+    var all = r[0].concat(r[1]);
+    if (!all.length) { throw new Error('радио: каталог пуст'); }
+    return all;
+  }).catch(function (e) {
+    // страховка: если схема сменилась — откат к старой пагинации, радио не умирает
+    self.logger.info('ZVUK-RADIO: выкачка v0.0.60 не удалась (' + e.message + '), откат к старой пагинации');
+    return self._fetchCatalogLegacy();
+  });
+};
+
+// v0.0.26 (старая схема): пагинация по 50, без broadcastType — запасной выход
+Radio.prototype._fetchCatalogLegacy = function () {
+  var self = this;
   var all = [], after = null;
-  // сначала пробуем с обложками, при отказе схемы — без них
   function fields(withImage) {
     return withImage ? 'id name source image { src }' : 'id name source';
   }
@@ -162,7 +201,7 @@ Radio.prototype._fetchCatalog = function () {
   function page(withImage) {
     var q = '{ radioStations(first: 50' + (after ? ', after: "' + after + '"' : '') + ') { ' + fields(withImage) + ' } }';
     return self.gql(q).then(function (data) {
-      var st = data.radioStations || [];
+      var st = (data.radioStations || []).map(function (s) { return self._normalizeStation(s); });
       if (!st.length) { return; }
       all = all.concat(st);
       after = st[st.length - 1].id;
@@ -174,11 +213,26 @@ Radio.prototype._fetchCatalog = function () {
   return page(true)
     .then(function () { self._radioHasImage = true; return all; })
     .catch(function (e) {
-      if (all.length) { return all; } // частично выкачалось
+      if (all.length) { return all; }
       self.logger.info('ZVUK-RADIO: запрос с обложками отклонён (' + e.message + '), повтор без них');
       all = []; after = null;
       return page(false).then(function () { self._radioHasImage = false; return all; });
     });
+};
+
+// v0.0.60: выборка группы станций ('fm' | 'digital') для папок раздела
+Radio.prototype.getGroup = function (group) {
+  return toKew(this.getGroupNative(group));
+};
+
+Radio.prototype.getGroupNative = function (group) {
+  var self = this;
+  return self.loadCatalogNative().then(function (cat) {
+    return cat.filter(function (st) {
+      var t = st.type || ((parseInt(st.id, 10) || 0) >= 100000 ? 'digital' : 'fm');
+      return t === group;
+    });
+  });
 };
 
 Radio.prototype.getStation = function (id) {
