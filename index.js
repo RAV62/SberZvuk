@@ -16,7 +16,8 @@ const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (
 // GraphQL-запросы (по мотивам открытых клиентов API Звука)
 const Q_USER_TRACKS = 'query userTracks($orderBy: TrackOrderByType, $orderDirection: OrderDirectionType) { collection { tracks(orderBy: $orderBy, orderDirection: $orderDirection) { id collectionItemData { lastModified } } } }';
 const Q_TRACKS = 'query getTracks($ids: [ID!]!) { getTracks(ids: $ids) { id title duration explicit artists { id title image { src } } release { id title date type image { src } artists { id title } } } }';
-const Q_TRACKS_BASE = 'query getTracks($ids: [ID!]!) { getTracks(ids: $ids) { id title duration explicit artists { id title image { src } } release { id title date type image { src } } } }';
+// v0.0.43: фолбэк — прежняя формулировка, если API отклонит расширенную
+const Q_TRACKS_BASIC = 'query getTracks($ids: [ID!]!) { getTracks(ids: $ids) { id title duration explicit artists { id title image { src } } release { id title date type image { src } } } }';
 const Q_COLLECTION_PLAYLISTS = 'query getCollection { collection { playlists { id title duration image { src } } } }';
 const Q_PLAYLIST = 'query getPlaylists($ids: [ID!]!) { getPlaylists(ids: $ids) { id title duration image { src } tracks { id title duration artists { id title image { src } } release { id title image { src } } } } }';
 // Фолбэк-запрос прямых ссылок на поток через GraphQL (качества mid/high/flac)
@@ -86,10 +87,10 @@ function Zvuk(context) {
   self._bookChapterPath = '/data/configuration/music_service/zvuk/book_chapters.json';
   self._bookMeta = {};
   self._bookMetaPath = '/data/configuration/music_service/zvuk/book_meta.json';
-  // v0.0.46: кэш автора книги и найденного поля пробы
-  self._bookAuthorPath = '/data/configuration/music_service/zvuk/book_authors.json';
-  self._bookProbePath = '/data/configuration/music_service/zvuk/book_probe.json';
+  // v0.0.47: реестр авторов книг + кэш пробы полей
   self._bookAuthors = {};
+  self._bookAuthorsPath = '/data/configuration/music_service/zvuk/book_authors.json';
+  self._bookProbePath = '/data/configuration/music_service/zvuk/book_probe.json';
   self._bookBridgeActive = false;
   // v0.0.34: последний запущенный трек — резерв опознания для догляда
   self._lastLaunchedTrackId = null;
@@ -132,9 +133,9 @@ Zvuk.prototype.onVolumioStart = function () {
       var savedMeta = JSON.parse(fs.readFileSync(self._bookMetaPath, 'utf8'));
       if (savedMeta && typeof savedMeta === 'object') { self._bookMeta = savedMeta; }
     }
-    // v0.0.46: авторы книг переживают перезапуск
-    if (fs.existsSync(self._bookAuthorPath)) {
-      var savedAuthors = JSON.parse(fs.readFileSync(self._bookAuthorPath, 'utf8'));
+    // v0.0.47: авторы книг переживают перезапуск
+    if (fs.existsSync(self._bookAuthorsPath)) {
+      var savedAuthors = JSON.parse(fs.readFileSync(self._bookAuthorsPath, 'utf8'));
       if (savedAuthors && typeof savedAuthors === 'object') { self._bookAuthors = savedAuthors; }
     }
   } catch (e) { self.logger.error('ZVUK: реестр глав: ' + e); }
@@ -153,7 +154,7 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.46 запущен (дубль устранён; автор из Book.performers + проба полей)');
+  self.logger.info('ZVUK: плагин v0.0.47 запущен (мост книг + автор книги: проба полей Book)');
 
   // v0.0.32: догляд тегов — независимая от фильтра защита от затирания MPD
   try { self._installTagWatcher(); } catch (e) { self.logger.error('ZVUK: tag watcher: ' + e); }
@@ -616,119 +617,47 @@ Zvuk.prototype._applyBookMeta = function (item) {
   var bm = tid && self._bookMeta && self._bookMeta[tid];
   if (!bm) { return item; }
   var artist = item.artist ? String(item.artist).trim() : '';
-  var wasVA = !artist || /^various (artists|authors)$/i.test(artist);
+  var isVA = !artist || /^various (artists|authors)$/i.test(artist);
+  // v0.0.41: название книги живёт только в альбоме — дубля в исполнителе нет
   if (bm.album) { item.album = bm.album; }
-  // v0.0.46: исполнитель — только автор книги; нет автора — поле остаётся пустым (дубля нет)
-  if (wasVA) { item.artist = bm.author || ''; }
+  if (bm.author) { item.artist = bm.author; }
+  else if (isVA) { item.artist = ''; }
   if (bm.albumart) { item.albumart = bm.albumart; item.icon = undefined; }
   return item;
-};
-
-// v0.0.46: нормализация значения авторского поля — строка, объект или массив
-Zvuk.prototype._namesFromAuthorField = function (val) {
-  if (!val) { return []; }
-  if (typeof val === 'string') {
-    var s = val.trim();
-    return (s && !/^various /i.test(s)) ? [s] : [];
-  }
-  var arr = Array.isArray(val) ? val : [val];
-  var out = [];
-  arr.forEach(function (a) {
-    if (!a) { return; }
-    var n = (typeof a === 'string') ? a : (a.name || a.title || (a.artist && (a.artist.name || a.artist.title)) || null);
-    if (n && typeof n === 'string' && n.trim() && !/^various /i.test(n.trim())) { out.push(n.trim()); }
-  });
-  return out;
-};
-
-// v0.0.46: автор книги — в реестр глав этой книги и в кэш на диске
-Zvuk.prototype._rememberBookAuthor = function (bookId, ids, author) {
-  var self = this;
-  if (!author) { return; }
-  (ids || []).forEach(function (id) {
-    var m = self._bookMeta[id];
-    if (m) { m.author = author; }
-  });
-  self._bookAuthors = self._bookAuthors || {};
-  self._bookAuthors[String(bookId)] = author;
-  try {
-    require('fs').mkdirSync(require('path').dirname(self._bookAuthorPath), { recursive: true });
-    var store = {};
-    try { store = JSON.parse(require('fs').readFileSync(self._bookAuthorPath, 'utf8')) || {}; } catch (e) {}
-    store[String(bookId)] = author;
-    require('fs').writeFileSync(self._bookAuthorPath, JSON.stringify(store));
-    require('fs').writeFileSync(self._bookMetaPath, JSON.stringify(self._bookMeta));
-  } catch (e) {}
-};
-
-// v0.0.46: проба полей автора книги обычными запросами (интроспекция на сервере закрыта)
-Zvuk.prototype._probeBookAuthor = function (bookId, ids) {
-  var self = this;
-  var probes = ['performers { id name }', 'performers { name }', 'authors { id title }', 'author { id title }', 'author'];
-  try {
-    var cache = JSON.parse(require('fs').readFileSync(self._bookProbePath, 'utf8'));
-    if (cache && cache[String(bookId)]) { probes = [cache[String(bookId)]]; }
-  } catch (e) {}
-  var probeSave = function (field) {
-    try {
-      var store = {};
-      try { store = JSON.parse(require('fs').readFileSync(self._bookProbePath, 'utf8')) || {}; } catch (e) {}
-      store[String(bookId)] = field;
-      require('fs').writeFileSync(self._bookProbePath, JSON.stringify(store));
-    } catch (e) {}
-  };
-  var i = 0;
-  var tryNext = function () {
-    if (i >= probes.length) {
-      self.logger.info('ZVUK: авторского поля у книги не найдено — автор придёт из исполнителей релиза главы');
-      return;
-    }
-    var field = probes[i++];
-    var q = 'query getBooks($ids: [ID!]!) { getBooks(ids: $ids) { id ' + field + ' } }';
-    self._gql(q, 'getBooks', { ids: [String(bookId)] })
-      .then(function (data) {
-        var b = ((data.getBooks || [])[0]) || {};
-        var fieldName = String(field).split(' ')[0]; // v0.0.46: ключ ответа — имя поля без подполей
-        var names = self._namesFromAuthorField(b[fieldName]);
-        if (names.length) {
-          self.logger.info('ZVUK: проба поля книги «' + field + '» — удалось, сырьё: ' + JSON.stringify(b[fieldName]).slice(0, 300));
-          probeSave(field);
-          self._rememberBookAuthor(bookId, ids, names.join(', '));
-        } else {
-          self.logger.info('ZVUK: проба поля книги «' + field + '» — удалось, но пусто');
-          tryNext();
-        }
-      })
-      .fail(function (err) {
-        self.logger.info('ZVUK: проба поля книги «' + field + '» — отклонено (' + String((err && err.message) || err).slice(0, 150) + ')');
-        tryNext();
-      });
-  };
-  tryNext();
 };
 
 Zvuk.prototype._getTracksMeta = function (ids) {
   var self = this;
   if (!ids || !ids.length) { return libQ.resolve([]); }
-  var handle = function (data) {
-    var raw = data.getTracks || [];
-    // v0.0.46: диагностика — сырьё исполнителей релизов глав в лог
-    var rel = [];
-    raw.forEach(function (t) {
-      if (!t || !self._bookChapters || !self._bookChapters[String(t.id)]) { return; }
-      var names = ((t.release || {}).artists || []).map(function (a) { return (a && a.title) || ''; }).filter(function (x) { return x; });
-      rel.push(t.id + '=' + JSON.stringify(names));
-    });
-    if (rel.length) { self.logger.info('ZVUK-BOOK: исполнители релизов глав: ' + rel.join(' | ').slice(0, 800)); }
-    return raw.map(trackToItem).filter(function (x) { return x; }).map(function (x) { return self._applyBookMeta(x); });
-  };
   return self._gql(Q_TRACKS, 'getTracks', { ids: ids })
-    .then(handle)
     .fail(function () {
-      // v0.0.41: фолбэк на прежнюю формулировку, если расширенный запрос отклонён
-      return self._gql(Q_TRACKS_BASE, 'getTracks', { ids: ids }).then(function (data) {
-        return (data.getTracks || []).map(trackToItem).filter(function (x) { return x; }).map(function (x) { return self._applyBookMeta(x); });
+      // v0.0.43: фолбэк — прежняя формулировка без artists у релиза
+      return self._gql(Q_TRACKS_BASIC, 'getTracks', { ids: ids });
+    })
+    .then(function (data) {
+      var rows = (data.getTracks || []).filter(function (x) { return x; });
+      // v0.0.44: диагностика — что реально отдали исполнители релизов
+      try {
+        var parts = rows.map(function (t) {
+          var a = ((t.release || {}).artists || []).map(function (x) { return (x && x.title) || ''; });
+          return String(t.id) + '=[' + a.join(', ') + ']';
+        });
+        self.logger.info('ZVUK-BOOK: исполнители релизов глав: ' + parts.join(' | '));
+      } catch (e) {}
+      // v0.0.42: автор из исполнителей релиза главы (когда там не пусто и не VA)
+      var changed = false;
+      rows.forEach(function (t) {
+        var bm = self._bookMeta && self._bookMeta[String(t.id)];
+        if (!bm || bm.author) { return; }
+        var names = ((t.release || {}).artists || []).map(function (x) { return (x && x.title) || ''; })
+          .filter(function (n) { return n && !/^various (artists|authors)$/i.test(n); });
+        if (names.length) {
+          bm.author = names.join(', ');
+          changed = true;
+        }
       });
+      if (changed) { self._saveBookAuthors(); }
+      return rows.map(trackToItem).filter(function (x) { return x; }).map(function (x) { return self._applyBookMeta(x); });
     });
 };
 
@@ -910,22 +839,152 @@ Zvuk.prototype._getBookChapters = function (bookId) {
       // v0.0.37/0.0.38: помечаем главы при любом обращении — browse и explodeUri,
       // реестр жив на диске, мост включается с первого раза
       var self0 = self;
-      // v0.0.46: автор книги — из кэша; уже найденный не затирается
-      var author = (self0._bookAuthors || {})[String(bookId)] || '';
-      var bmeta = { album: fixMojibake(b.title || 'Книга'), albumart: cover(b), author: author };
+      // v0.0.47: уже найденный автор книги не затирается при повторном открытии
+      var knownAuthor = (self0._bookAuthors && self0._bookAuthors[String(bookId)]) || '';
+      var bmeta = { album: fixMojibake(b.title || 'Книга'), albumart: cover(b), bookId: String(bookId) };
+      if (knownAuthor) { bmeta.author = knownAuthor; }
       ids.forEach(function (id) {
         self0._bookChapters[id] = true;
+        var prev = self0._bookMeta[id];
+        if (prev && prev.author && !bmeta.author) { bmeta.author = prev.author; }
         self0._bookMeta[id] = bmeta;
       });
-      if (!author) { try { self0._probeBookAuthor(String(bookId), ids); } catch (e) {} }
       try {
         require('fs').mkdirSync(require('path').dirname(self0._bookChapterPath), { recursive: true });
         require('fs').writeFileSync(self0._bookChapterPath, JSON.stringify(self0._bookChapters));
         require('fs').writeFileSync(self0._bookMetaPath, JSON.stringify(self0._bookMeta));
       } catch (e) {}
+      // v0.0.44: проба полей автора книги — фоном, открытию книги не мешает
+      try { self0._probeBookAuthor(String(bookId)); } catch (e) {}
       return { title: b.title || 'Книга', itemIds: ids };
     });
+}
+
+// v0.0.44/0.0.47: автор книги — проба полей обычными запросами (интроспекция
+// на сервере закрыта, API сам подсказывает имена полей через ошибки валидации).
+// Ключ ответа берётся до пробела — имя поля, а не полная строка запроса.
+var BOOK_AUTHOR_PROBES = [
+  'performers { id name }',
+  'performers { name }',
+  'narrator { id name }',
+  'narrators { id name }',
+  'performer { id name }',
+  'reader { id name }',
+  'voice { id name }',
+  'creators { id name }',
+  'people { id name }',
+  'artists { id title }',
+  'authors { id title }',
+  'author',
+  'author:scalar'
+];
+
+function bookAuthorFromValue(v) {
+  var names = [];
+  if (v === null || v === undefined) { return []; }
+  if (Array.isArray(v)) {
+    names = v.map(function (x) { return (x && (x.name || x.title)) || ''; });
+  } else if (typeof v === 'object') {
+    names = [(v.name || v.title) || ''];
+  } else {
+    names = [String(v)];
+  }
+  return names.filter(function (n) { return n && !/^various (artists|authors)$/i.test(n); });
+}
+
+Zvuk.prototype._probeBookAuthor = function (bookId) {
+  var self = this;
+  var cachePath = self._bookProbePath;
+  if (self._bookAuthors && self._bookAuthors[bookId]) {
+    self.logger.info('ZVUK: автор книги из реестра — «' + self._bookAuthors[bookId] + '»');
+    return;
+  }
+  var cache = null;
+  try { cache = JSON.parse(require('fs').readFileSync(cachePath, 'utf8')); } catch (e) {}
+  if (cache && cache.ok && cache.field) {
+    self.logger.info('ZVUK: проба автора книги — кэш поля: ' + cache.field);
+    self._probeFieldBookAuthor(bookId, cache.field);
+    return;
+  }
+  if (cache && cache.ok === false) { return; } // полная неудача не повторяется до перезапуска
+  var probes = BOOK_AUTHOR_PROBES.slice();
+  var tryNext = function () {
+    if (!probes.length) {
+      self.logger.info('ZVUK: авторского поля у книги не найдено — автор придёт из исполнителей релиза главы');
+      try { require('fs').writeFileSync(cachePath, JSON.stringify({ ok: false })); } catch (e) {}
+      return;
+    }
+    var field = probes.shift();
+    var sel = (field === 'author:scalar') ? 'author' : field;
+    var key = field.split(' ')[0].split(':')[0];
+    var q = 'query getBooks($ids: [ID!]!) { getBooks(ids: $ids) { id title ' + sel + ' } }';
+    self._gql(q, 'getBooks', { ids: [bookId] })
+      .then(function (data) {
+        var b = (data.getBooks || [])[0] || {};
+        var v = b[key];
+        var names = bookAuthorFromValue(v);
+        if (names.length) {
+          var raw = '';
+          try { raw = JSON.stringify(v) || ''; } catch (e) {}
+          self.logger.info('ZVUK: проба поля книги «' + field + '» — удалось, сырьё: ' + String(raw).slice(0, 300));
+          self.logger.info('ZVUK: автор книги — поле Book.' + key + ' → «' + names.join(', ') + '»');
+          if (!self._bookAuthors) { self._bookAuthors = {}; }
+          self._bookAuthors[bookId] = names.join(', ');
+          try { require('fs').writeFileSync(cachePath, JSON.stringify({ ok: true, field: field })); } catch (e) {}
+          self._saveBookAuthors();
+          // применяем к уже известным главам этой книги
+          var touched = false;
+          Object.keys(self._bookMeta || {}).forEach(function (tid) {
+            var bm = self._bookMeta[tid];
+            if (bm && bm.bookId === bookId) { bm.author = names.join(', '); touched = true; }
+          });
+          if (touched) {
+            try { require('fs').writeFileSync(self._bookMetaPath, JSON.stringify(self._bookMeta)); } catch (e) {}
+          }
+        } else {
+          self.logger.info('ZVUK: проба поля книги «' + field + '» — удалось, но пусто');
+          tryNext();
+        }
+      })
+      .fail(function (e) {
+        self.logger.info('ZVUK: проба поля книги «' + field + '» — отклонено (' + String(e).slice(0, 140) + ')');
+        tryNext();
+      });
+  };
+  tryNext();
 };
+
+Zvuk.prototype._probeFieldBookAuthor = function (bookId, field) {
+  var self = this;
+  var sel = (field === 'author:scalar') ? 'author' : field;
+  var key = field.split(' ')[0].split(':')[0];
+  var q = 'query getBooks($ids: [ID!]!) { getBooks(ids: $ids) { id title ' + sel + ' } }';
+  return self._gql(q, 'getBooks', { ids: [bookId] })
+    .then(function (data) {
+      var b = (data.getBooks || [])[0] || {};
+      var names = bookAuthorFromValue(b[key]);
+      if (names.length) {
+        self.logger.info('ZVUK: автор книги — поле Book.' + key + ' → «' + names.join(', ') + '»');
+        if (!self._bookAuthors) { self._bookAuthors = {}; }
+        self._bookAuthors[bookId] = names.join(', ');
+        self._saveBookAuthors();
+      } else {
+        self.logger.info('ZVUK: проба поля книги «' + field + '» — удалось, но пусто');
+      }
+    })
+    .fail(function (e) {
+      self.logger.info('ZVUK: кэшированная проба «' + field + '» не удалась (' + String(e).slice(0, 120) + ')');
+    });
+};
+
+Zvuk.prototype._saveBookAuthors = function () {
+  var self = this;
+  try {
+    require('fs').mkdirSync(require('path').dirname(self._bookAuthorsPath), { recursive: true });
+    require('fs').writeFileSync(self._bookAuthorsPath, JSON.stringify(self._bookAuthors || {}));
+  } catch (e) {}
+};
+;
 
 // ---------- Синтез-потоки (v0.0.15) ----------
 
