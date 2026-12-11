@@ -143,7 +143,7 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.50 запущен (мост книг: строка-ссылка + реестр глав; дубль исполнителя устранён)');
+  self.logger.info('ZVUK: плагин v0.0.51 запущен (мост книг: строка-ссылка + реестр глав; дубль книги убран из альбома)');
 
   // v0.0.32: догляд тегов — независимая от фильтра защита от затирания MPD
   try { self._installTagWatcher(); } catch (e) { self.logger.error('ZVUK: tag watcher: ' + e); }
@@ -606,10 +606,11 @@ Zvuk.prototype._applyBookMeta = function (item) {
   var bm = tid && self._bookMeta && self._bookMeta[tid];
   if (!bm) { return item; }
   var artist = item.artist ? String(item.artist).trim() : '';
-  if (bm.album) {
-    item.album = bm.album;
-    if (/^various artists$/i.test(artist)) { item.artist = ''; }
-  }
+  var wasVA = !artist || /^various artists$/i.test(artist);
+  // v0.0.51: первый столбец (исполнитель) — название книги, как в 0.0.40;
+  // дубль убран из второго столбца — альбом главы не подменяем названием книги
+  if (wasVA) { item.artist = bm.album || item.artist; }
+  if (bm.album) { item.album = ''; }
   if (bm.albumart) { item.albumart = bm.albumart; item.icon = undefined; }
   return item;
 };
