@@ -123,27 +123,20 @@ Zvuk.prototype.onVolumioStart = function () {
     self.logger.error('ZVUK: config load failed: ' + e);
   }
 
-  // v0.0.35: восстановление реестра глав книг (переживает перезапуск Volumio)
-  try {
-    if (fs.existsSync(self._bookChapterPath)) {
-      var saved = JSON.parse(fs.readFileSync(self._bookChapterPath, 'utf8'));
-      if (saved && typeof saved === 'object') { self._bookChapters = saved; }
-      var n = Object.keys(self._bookChapters).length;
-      if (n) { self.logger.info('ZVUK: реестр глав книг восстановлен (' + n + ' глав)'); }
-    }
-    // v0.0.40: метаданные глав (обложка/название книги) переживают перезапуск
-    if (fs.existsSync(self._bookMetaPath)) {
-      var savedMeta = JSON.parse(fs.readFileSync(self._bookMetaPath, 'utf8'));
-      if (savedMeta && typeof savedMeta === 'object') { self._bookMeta = savedMeta; }
-    }
-    // v0.0.55: восстановление закладок книг (переживают перезапуск и выключение)
-    if (fs.existsSync(self._bookMarksPath)) {
-      var savedMarks = JSON.parse(fs.readFileSync(self._bookMarksPath, 'utf8'));
-      if (savedMarks && typeof savedMarks === 'object') { self._bookMarks = savedMarks; }
-      var nm0 = Object.keys(self._bookMarks).length;
-      if (nm0) { self.logger.info('ZVUK: закладки книг восстановлены (' + nm0 + ')'); }
-    }
-  } catch (e) { self.logger.error('ZVUK: реестр глав: ' + e); }
+  // v0.0.57: каждый файл грузится независимо — падение одного не топит остальные
+  var savedChapters = self._loadJsonSafe(self._bookChapterPath, 'реестр глав');
+  if (savedChapters) { self._bookChapters = savedChapters; }
+  var n = Object.keys(self._bookChapters).length;
+  if (n) { self.logger.info('ZVUK: реестр глав книг восстановлен (' + n + ' глав)'); }
+
+  var savedMeta = self._loadJsonSafe(self._bookMetaPath, 'меты глав');
+  if (savedMeta) { self._bookMeta = savedMeta; }
+
+  // v0.0.55: восстановление закладок книг (переживают перезапуск и выключение)
+  var savedMarks = self._loadJsonSafe(self._bookMarksPath, 'закладки');
+  if (savedMarks) { self._bookMarks = savedMarks; }
+  var nm0 = Object.keys(self._bookMarks).length;
+  if (nm0) { self.logger.info('ZVUK: закладки книг восстановлены (' + nm0 + ')'); }
 
   defer.resolve({});
   return defer.promise;
@@ -159,7 +152,7 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.56 запущен (мост книг: строка-ссылка + реестр глав; закладки книг + строки запуска)');
+  self.logger.info('ZVUK: плагин v0.0.57 запущен (мост книг: строка-ссылка + реестр глав; закладки книг + строки запуска; независимая загрузка + атомарные записи)');
 
   // v0.0.55: автосейв закладок — раз в 10 с, пишет только при сдвиге позиции
   try { self._bookMarksTick(); } catch (e) {}
@@ -838,8 +831,8 @@ Zvuk.prototype._getBookChapters = function (bookId) {
       });
       try {
         require('fs').mkdirSync(require('path').dirname(self0._bookChapterPath), { recursive: true });
-        require('fs').writeFileSync(self0._bookChapterPath, JSON.stringify(self0._bookChapters));
-        require('fs').writeFileSync(self0._bookMetaPath, JSON.stringify(self0._bookMeta));
+        self0._atomicWrite(self0._bookChapterPath, JSON.stringify(self0._bookChapters));
+        self0._atomicWrite(self0._bookMetaPath, JSON.stringify(self0._bookMeta));
       } catch (e) {}
       return { title: b.title || 'Книга', itemIds: ids };
     });
@@ -993,7 +986,7 @@ Zvuk.prototype.explodeUri = function (uri) {
       .then(function (res) {
         res.itemIds.forEach(function (id) { self._bookChapters[String(id)] = true; });
         try { fs.mkdirSync(path.dirname(self._bookChapterPath), { recursive: true }); } catch (e) {}
-        try { fs.writeFileSync(self._bookChapterPath, JSON.stringify(self._bookChapters)); } catch (e) {}
+        try { self._atomicWrite(self._bookChapterPath, JSON.stringify(self._bookChapters)); } catch (e) {}
         return self._getTracksMeta(res.itemIds);
       })
       .then(function (items) {
@@ -1334,6 +1327,41 @@ Zvuk.prototype._timeSince = function (ts) {
 };
 
 // ---------- v0.0.55: закладки книг — автосейв и resume ----------
+
+// ---------- v0.0.57: безопасная загрузка и атомарная запись (общие) ----------
+
+// Безопасное чтение JSON: битый файл изолируется в .corrupt, плагин продолжает работу
+Zvuk.prototype._loadJsonSafe = function (filePath, label) {
+  var self = this;
+  try {
+    if (!fs.existsSync(filePath)) { return null; }
+    var parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return (parsed && typeof parsed === 'object') ? parsed : null;
+  } catch (e) {
+    try {
+      var corrupt = filePath + '.corrupt';
+      if (fs.existsSync(corrupt)) { try { fs.unlinkSync(corrupt); } catch (e2) {} }
+      fs.renameSync(filePath, corrupt);
+      self.logger.error('ZVUK: ' + label + ': файл повреждён (' + e + ') — отложен в ' + corrupt);
+    } catch (e3) {
+      self.logger.error('ZVUK: ' + label + ': файл повреждён и не отложен: ' + e3);
+    }
+    return null;
+  }
+};
+
+// Атомарная запись любого файла (tmp + rename): обрыв питания не оставит битого файла
+Zvuk.prototype._atomicWrite = function (filePath, dataStr) {
+  var self = this;
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    var tmp = filePath + '.tmp';
+    fs.writeFileSync(tmp, dataStr);
+    fs.renameSync(tmp, filePath);
+  } catch (e) {
+    self.logger.error('ZVUK: атомарная запись ' + filePath + ' не удалась: ' + e);
+  }
+};
 
 // Атомарная запись закладок на диск (tmp + rename): выключение питания не оставит битого файла
 Zvuk.prototype._saveBookMarks = function () {
