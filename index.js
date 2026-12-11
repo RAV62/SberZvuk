@@ -123,7 +123,7 @@ Zvuk.prototype.onVolumioStart = function () {
     self.logger.error('ZVUK: config load failed: ' + e);
   }
 
-  // v0.0.57: каждый файл грузится независимо — падение одного не топит остальные
+  // v0.0.58: каждый файл грузится независимо — падение одного не топит остальные
   var savedChapters = self._loadJsonSafe(self._bookChapterPath, 'реестр глав');
   if (savedChapters) { self._bookChapters = savedChapters; }
   var n = Object.keys(self._bookChapters).length;
@@ -152,7 +152,7 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.57 запущен (мост книг: строка-ссылка + реестр глав; закладки книг + строки запуска; независимая загрузка + атомарные записи)');
+  self.logger.info('ZVUK: плагин v0.0.58 запущен (мост книг: строка-ссылка + реестр глав; закладки книг + строки запуска; независимая загрузка + атомарные записи)');
 
   // v0.0.55: автосейв закладок — раз в 10 с, пишет только при сдвиге позиции
   try { self._bookMarksTick(); } catch (e) {}
@@ -980,8 +980,9 @@ Zvuk.prototype.explodeUri = function (uri) {
     // v0.0.24: главы книги играются штатными треками (разведка это подтвердила)
     // v0.0.56: bookId объявлен (регрессия 0.0.55: ReferenceError убивал PLAY на обложке);
     // суффиксы /resume и /start управляют поведением запуска
-    var bookId = uri.replace('zvuk/book/', '').replace(/\/(resume|start)$/, '');
-    var bookMode = /\/resume$/.test(uri) ? 'resume' : (/\/start$/.test(uri) ? 'start' : 'plain');
+    var uriB = uri.split('?')[0];
+    var bookId = uriB.replace('zvuk/book/', '').replace(/\/(resume|start)$/, '');
+    var bookMode = /\/resume$/.test(uriB) ? 'resume' : (/\/start$/.test(uriB) ? 'start' : 'plain');
     self._getBookChapters(bookId)
       .then(function (res) {
         res.itemIds.forEach(function (id) { self._bookChapters[String(id)] = true; });
@@ -1300,7 +1301,7 @@ Zvuk.prototype._buildBookStartRow = function (items, bookId, bookTitle) {
       title: BOOK_RESUME_TITLE,
       subtitle: ago + ' · ' + chap,
       albumart: cover,
-      uri: 'zvuk/book/' + bookId + '/resume'
+      uri: 'zvuk/book/' + bookId + '/resume?t=' + Date.now()
     };
   }
   return {
@@ -1308,7 +1309,7 @@ Zvuk.prototype._buildBookStartRow = function (items, bookId, bookTitle) {
     title: BOOK_START_TITLE,
     subtitle: 'с первой главы' + (bookTitle ? ' · ' + bookTitle : ''),
     albumart: cover,
-    uri: 'zvuk/book/' + bookId + '/start'
+    uri: 'zvuk/book/' + bookId + '/start?t=' + Date.now()
   };
 };
 
@@ -1328,7 +1329,7 @@ Zvuk.prototype._timeSince = function (ts) {
 
 // ---------- v0.0.55: закладки книг — автосейв и resume ----------
 
-// ---------- v0.0.57: безопасная загрузка и атомарная запись (общие) ----------
+// ---------- v0.0.58: безопасная загрузка и атомарная запись (общие) ----------
 
 // Безопасное чтение JSON: битый файл изолируется в .corrupt, плагин продолжает работу
 Zvuk.prototype._loadJsonSafe = function (filePath, label) {
@@ -1399,6 +1400,18 @@ Zvuk.prototype._bookPlayingFromState = function (state) {
   if (!state || state.status !== 'play') { return null; }
   var uri = state.uri || '';
   var tid = self._trackIdFromUri(uri);
+  // v0.0.58: в состоянии плеера глава приходит как мост (http://127.0.0.1:PORT/zvuk-book) —
+  // резолвим по карте потоков, иначе автосейв закладок никогда не срабатывает
+  if (!tid && typeof uri === 'string' && uri.indexOf('http') === 0) {
+    tid = self._streamToTrack[uri] || null;
+    if (!tid) {
+      var baseU = uri.split('?')[0];
+      for (var sk in self._streamToTrack) {
+        if (sk === uri) { continue; }
+        if (sk.split('?')[0] === baseU) { tid = self._streamToTrack[sk]; break; }
+      }
+    }
+  }
   if (!tid || !self._bookChapters[String(tid)]) { return null; }
   return { chapterId: String(tid), seek: self._normalizeSeek(state.seek, state.duration), duration: Number(state.duration) || 0 };
 };
@@ -2254,7 +2267,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
               title: fixMojibake(b.title),
               albumart: art,
               icon: art ? undefined : 'fa fa-book',
-              uri: 'zvuk/book/' + b.id
+              uri: 'zvuk/book/' + b.id + '?t=' + Date.now()
             };
           });
         if (!items.length) {
@@ -2283,7 +2296,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
       });
   } else if (uri.indexOf('zvuk/book/') === 0) {
     // v0.0.24: главы книги как обычные треки — с названиями и длительностью
-    var bookId = uri.replace('zvuk/book/', '');
+    var bookId = uri.replace('zvuk/book/', '').split('?')[0];
     self._getBookChapters(bookId)
       .then(function (res) {
         return self._getTracksMeta(res.itemIds).then(function (items) {
