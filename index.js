@@ -24,6 +24,9 @@ const Q_STREAM = 'query getMedia($ids: [ID!]!) { getTracks(ids: $ids) { id strea
 // v0.0.15: синтез-плейлисты — потоки, которые Звук собирает сам (среди них и персональный)
 const Q_SYNTH = 'query getSynth($ids: [ID!]!) { synthesisPlaylist(ids: $ids) { id tracks { id } } }';
 const SYNTH_IDS = ['1', '2', '3', '4', '5', '6'];
+// v0.0.56: заголовки строк запуска книги
+var BOOK_RESUME_TITLE = 'Продолжить с закладки';
+var BOOK_START_TITLE = 'Начать с начала';
 
 // v0.0.20: исполнители — подписки из коллекции, релизы артиста, треки релиза.
 // Полные запросы с обложками и фолбэки без них (на случай, если поле не принято схемой)
@@ -156,7 +159,7 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.55 запущен (мост книг: строка-ссылка + реестр глав; закладки книг с resume)');
+  self.logger.info('ZVUK: плагин v0.0.56 запущен (мост книг: строка-ссылка + реестр глав; закладки книг + строки запуска)');
 
   // v0.0.55: автосейв закладок — раз в 10 с, пишет только при сдвиге позиции
   try { self._bookMarksTick(); } catch (e) {}
@@ -982,7 +985,11 @@ Zvuk.prototype.explodeUri = function (uri) {
       .fail(function (e) { defer.reject(e); });
   } else if (uri.indexOf('zvuk/book/') === 0) {
     // v0.0.24: главы книги играются штатными треками (разведка это подтвердила)
-    self._getBookChapters(uri.replace('zvuk/book/', ''))
+    // v0.0.56: bookId объявлен (регрессия 0.0.55: ReferenceError убивал PLAY на обложке);
+    // суффиксы /resume и /start управляют поведением запуска
+    var bookId = uri.replace('zvuk/book/', '').replace(/\/(resume|start)$/, '');
+    var bookMode = /\/resume$/.test(uri) ? 'resume' : (/\/start$/.test(uri) ? 'start' : 'plain');
+    self._getBookChapters(bookId)
       .then(function (res) {
         res.itemIds.forEach(function (id) { self._bookChapters[String(id)] = true; });
         try { fs.mkdirSync(path.dirname(self._bookChapterPath), { recursive: true }); } catch (e) {}
@@ -991,29 +998,12 @@ Zvuk.prototype.explodeUri = function (uri) {
       })
       .then(function (items) {
         items.sort(chapterCompare); // v0.0.25: главы по порядку
-        // v0.0.55: resume книги — очередь начинается с главы-закладки, дальше по порядку
         self._pendingBookSeek = null;
-        var mark0 = self._bookMarks[String(bookId)];
-        if (mark0) {
-          var idx0 = -1;
-          for (var i0 = 0; i0 < items.length; i0++) {
-            var iid0 = self._trackIdFromUri(items[i0] && items[i0].uri);
-            if (String(iid0) === String(mark0.chapterId)) { idx0 = i0; break; }
-          }
-          if (idx0 >= 0) {
-            var chapterItem0 = items[idx0];
-            var rollback0 = Math.floor(Math.random() * 16);
-            var seekPos0 = Math.max(0, Math.floor(mark0.seek) - rollback0);
-            self._pendingBookSeek = { chapterId: String(mark0.chapterId), seek: seekPos0, saved: Math.floor(mark0.seek), rollback: rollback0 };
-            items.splice(idx0, 1);
-            items.unshift(chapterItem0);
-            self.logger.info('ZVUK: resume книги — очередь начинается с главы-закладки («' + (chapterItem0.title || '') + '») — seek на ' + seekPos0 + ' с (сохранено ' + Math.floor(mark0.seek) + ', откат ' + rollback0 + ' с)');
-          } else {
-            delete self._bookMarks[String(bookId)];
-            self._saveBookMarks();
-            self.logger.info('ZVUK: протухшая закладка книги ' + bookId + ' удалена (главы нет в реестре)');
-          }
-        }
+        // v0.0.56: resume — явный /resume, либо обычный uri книги с живой закладкой;
+        // /start всегда играет с первой главы
+        var wantResume = (bookMode === 'resume') || (bookMode === 'plain' && self._bookMarks[String(bookId)]);
+        if (bookMode === 'start') { wantResume = false; }
+        if (wantResume) { self._applyBookResume(items, bookId); }
         items.forEach(function (i) { self._rememberMeta(i); });
         defer.resolve(items);
       })
@@ -1271,6 +1261,76 @@ Zvuk.prototype.seek = function (timepos) {
   var self = this;
   self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
   return self.mpdPlugin.seek(timepos);
+};
+
+// ---------- v0.0.56: строки запуска книги ----------
+
+// Общий resume: очередь начинается с главы-закладки, дальше по порядку;
+// протухшая закладка (главы нет в реестре) удаляется
+Zvuk.prototype._applyBookResume = function (items, bookId) {
+  var self = this;
+  var mark = self._bookMarks[String(bookId)];
+  if (!mark) { return false; }
+  var idx = -1;
+  for (var i = 0; i < items.length; i++) {
+    var iid = self._trackIdFromUri(items[i] && items[i].uri);
+    if (String(iid) === String(mark.chapterId)) { idx = i; break; }
+  }
+  if (idx < 0) {
+    delete self._bookMarks[String(bookId)];
+    self._saveBookMarks();
+    self.logger.info('ZVUK: протухшая закладка книги ' + bookId + ' удалена (главы нет в реестре)');
+    return false;
+  }
+  var chapterItem = items[idx];
+  var rollback = Math.floor(Math.random() * 16);
+  var seekPos = Math.max(0, Math.floor(mark.seek) - rollback);
+  self._pendingBookSeek = { chapterId: String(mark.chapterId), seek: seekPos, saved: Math.floor(mark.seek), rollback: rollback };
+  items.splice(idx, 1);
+  items.unshift(chapterItem);
+  self.logger.info('ZVUK: resume книги — очередь начинается с главы-закладки («' + (chapterItem.title || '') + '») — seek на ' + seekPos + ' с (сохранено ' + Math.floor(mark.seek) + ', откат ' + rollback + ' с)');
+  return true;
+};
+
+// Строка запуска для шапки списка глав (browse): только дисплей, очередь не трогает.
+// Uri — книги (resume|start), при тапе плагин сам построит очередь и seek.
+// Псевдо-строки в кэш меты не попадают: _trackIdFromUri не распознаёт zvuk/book/ uri
+Zvuk.prototype._buildBookStartRow = function (items, bookId, bookTitle) {
+  var self = this;
+  var mark = self._bookMarks[String(bookId)];
+  var cover = (items[0] && items[0].albumart) ? items[0].albumart : undefined;
+  if (mark) {
+    var ago = self._timeSince(mark.updatedAt);
+    var chap = mark.chapterTitle ? String(mark.chapterTitle) : 'глава';
+    return {
+      service: 'zvuk', type: 'song',
+      title: BOOK_RESUME_TITLE,
+      subtitle: ago + ' · ' + chap,
+      albumart: cover,
+      uri: 'zvuk/book/' + bookId + '/resume'
+    };
+  }
+  return {
+    service: 'zvuk', type: 'song',
+    title: BOOK_START_TITLE,
+    subtitle: 'с первой главы' + (bookTitle ? ' · ' + bookTitle : ''),
+    albumart: cover,
+    uri: 'zvuk/book/' + bookId + '/start'
+  };
+};
+
+// «N мин назад» из отметки времени закладки
+Zvuk.prototype._timeSince = function (ts) {
+  if (!ts) { return 'недавно'; }
+  var sec = Math.floor((Date.now() - Number(ts)) / 1000);
+  if (sec < 0) { sec = 0; }
+  if (sec < 60) { return 'только что'; }
+  var min = Math.floor(sec / 60);
+  if (min < 60) { return min + ' мин назад'; }
+  var hr = Math.floor(min / 60);
+  if (hr < 24) { return hr + ' ч назад'; }
+  var day = Math.floor(hr / 24);
+  return day + ' дн назад';
 };
 
 // ---------- v0.0.55: закладки книг — автосейв и resume ----------
@@ -2201,6 +2261,9 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
         return self._getTracksMeta(res.itemIds).then(function (items) {
           items.sort(chapterCompare); // v0.0.25: главы по порядку
           items.forEach(function (i) { self._rememberMeta(i); });
+          // v0.0.56: строка запуска с закладки — в шапке списка глав
+          var startRow = self._buildBookStartRow(items, bookId, res.title);
+          if (startRow) { items.unshift(startRow); }
           defer.resolve({
             navigation: {
               prev: { uri: 'zvuk/books' },
