@@ -3,6 +3,8 @@
 // v0.0.26: ветка «Радио» — каталог станций Звука
 // v0.0.59: запрос выровнен с книжным gql (формат+UA), 401/403, атомарный кеш, повтор выкачки, счётчик логотипов и воспроизведение их потоков.
 // v0.0.61: белая подложка под логотипы (ffmpeg pad на белый 300x300) + кнопка Список/Решётка в корне радио.
+// v0.0.63: убраны мёртвые вызовы 0.0.61 (_applyLocalLogos/_downloadLogos) — они бросали исключение
+// до старта конвейера подложки; папки FM/Digital — только родные fa-иконки (без albumart).
 // Прямые потоки (ICY) MPD играет нативно; для HLS поднимается локальный ffmpeg-мост:
 // ffmpeg декодирует HLS и раздаёт MP3-поток на 127.0.0.1, который MPD ест без вопросов.
 
@@ -26,7 +28,6 @@ function Radio(logger, plugin) {
   this.plugin = plugin;
   this.cachePath = '/data/plugins/music_service/zvuk/radio_catalog.json';
   this.seedPath = path.join(__dirname, 'radio_catalog_seed.json');
-  this.logoDir = path.join(__dirname, 'icons', 'radio'); // v0.0.61: локальные лого на белой подложке
   this._logoStarted = false;
   this.catalog = null;
   this.catalogFetched = false; // выкачка из сети уже пробовалась
@@ -36,7 +37,7 @@ function Radio(logger, plugin) {
   this.logoDir = path.join(__dirname, 'icons'); // v0.0.62: сюда ложатся лого с белой подложкой
   this.logoBgDone = false;     // конвейер подложки за сессию запускается один раз
   // v0.0.39: отпечаток версии — мгновенно видно, какая сборка на устройстве
-  this.logger.info('ZVUK-RADIO: модуль v0.0.62 (каталог fm + digital, белая подложка логотипов)')
+  this.logger.info('ZVUK-RADIO: модуль v0.0.63 (каталог fm + digital, белая подложка логотипов)');
 }
 
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -109,7 +110,6 @@ Radio.prototype.loadCatalogNative = function () {
     var data = JSON.parse(raw);
     if (data && data.length) {
       self.catalog = data.map(function (st) { return self._normalizeStation(st); });
-      self._applyLocalLogos(self.catalog); // v0.0.61: подменяем лого на локальные, если файлы уже скачаны
       self.logger.info('ZVUK-RADIO: каталог из кеша, станций: ' + data.length);
       self._ensureLogoBg(); // v0.0.62: конвейер подложки — при любой загрузке каталога
       return Promise.resolve(data);
@@ -121,7 +121,6 @@ Radio.prototype.loadCatalogNative = function () {
     var seed = JSON.parse(fs.readFileSync(self.seedPath, 'utf8'));
     if (seed && seed.length) {
       self.catalog = seed.map(function (st) { return self._normalizeStation(st); });
-      self._applyLocalLogos(self.catalog); // v0.0.61
       self.logger.info('ZVUK-RADIO: каталог из seed, станций: ' + seed.length);
     }
   } catch (e) { /* нет seed */ }
@@ -135,8 +134,6 @@ Radio.prototype.loadCatalogNative = function () {
     return self._fetchCatalog().then(function (all) {
       if (all && all.length) {
         self.catalog = all;
-        self._applyLocalLogos(all);    // v0.0.61: локальные файлы, скачанные ранее
-        self._downloadLogos(all);      // v0.0.61: докачка недостающих лого на белой подложке (фон)
         try { var tmpP = self.cachePath + '.tmp'; fs.writeFileSync(tmpP, JSON.stringify(all, null, 2)); fs.renameSync(tmpP, self.cachePath); } catch (e) {} // v0.0.59: атомарная запись — обрыв питания не оставит битого каталога
         // v0.0.60: seed-страховка самообновляется — всегда свежая копия каталога
         try { fs.writeFileSync(self.seedPath, JSON.stringify(all, null, 2)); } catch (e) {}
@@ -198,7 +195,7 @@ Radio.prototype._ensureLogoBg = function () {
 
   // проверка ffmpeg: если его нет — честно пишем в лог и оставляем CDN
   try {
-    var probe = spawn('ffmpeg', ['-version']);
+    var probe = spawn('/usr/bin/ffmpeg', ['-version']);
     probe.on('error', function () {
       self.logger.info('ZVUK-RADIO: ffmpeg не найден — логотипы остаются с CDN');
       queue.length = 0;
@@ -237,7 +234,7 @@ Radio.prototype._ensureLogoBg = function () {
       }
       var ff;
       try {
-        ff = spawn('ffmpeg', ['-y', '-i', tmpIn,
+        ff = spawn('/usr/bin/ffmpeg', ['-y', '-i', tmpIn,
           '-vf', 'scale=min(300\\,iw):min(300\\,ih):force_original_aspect_ratio=decrease,pad=300:300:(ow-iw)/2:(oh-ih)/2:white',
           tmpOut]);
       } catch (e) {

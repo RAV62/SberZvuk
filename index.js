@@ -2334,9 +2334,9 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
           availableListViews: ['grid', 'list'],
           items: [
             { service: 'zvuk', type: 'folder', title: 'FM-радио', icon: 'fa fa-broadcast-tower',
-              albumart: '/albumart?sourceicon=music_service/zvuk/icons/radio_fm.png', uri: 'zvuk/radio/group/fm' },
+              uri: 'zvuk/radio/group/fm' },
             { service: 'zvuk', type: 'folder', title: 'Цифровые станции', icon: 'fa fa-satellite-dish',
-              albumart: '/albumart?sourceicon=music_service/zvuk/icons/radio_digital.png', uri: 'zvuk/radio/group/digital' }
+              uri: 'zvuk/radio/group/digital' }
           ]
         }]
       }

@@ -1,0 +1,2621 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const https = require('https');
+const libQ = require('kew');
+const exec = require('child_process').exec;
+const vconf = require('v-conf');
+
+module.exports = Zvuk;
+
+const Radio = require('./radio.js');
+
+// v0.0.59: штамп сборки — радио-модуль выровнен с книжным gql (только штамп, логика без изменений)
+
+const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+
+// GraphQL-запросы (по мотивам открытых клиентов API Звука)
+const Q_USER_TRACKS = 'query userTracks($orderBy: TrackOrderByType, $orderDirection: OrderDirectionType) { collection { tracks(orderBy: $orderBy, orderDirection: $orderDirection) { id collectionItemData { lastModified } } } }';
+const Q_TRACKS = 'query getTracks($ids: [ID!]!) { getTracks(ids: $ids) { id title duration explicit artists { id title image { src } } release { id title date type image { src } } } }';
+const Q_COLLECTION_PLAYLISTS = 'query getCollection { collection { playlists { id title duration image { src } } } }';
+const Q_PLAYLIST = 'query getPlaylists($ids: [ID!]!) { getPlaylists(ids: $ids) { id title duration image { src } tracks { id title duration artists { id title image { src } } release { id title image { src } } } } }';
+// Фолбэк-запрос прямых ссылок на поток через GraphQL (качества mid/high/flac)
+const Q_STREAM = 'query getMedia($ids: [ID!]!) { getTracks(ids: $ids) { id stream { mid high flac } } }';
+
+// v0.0.15: синтез-плейлисты — потоки, которые Звук собирает сам (среди них и персональный)
+const Q_SYNTH = 'query getSynth($ids: [ID!]!) { synthesisPlaylist(ids: $ids) { id tracks { id } } }';
+const SYNTH_IDS = ['1', '2', '3', '4', '5', '6'];
+// v0.0.56: заголовки строк запуска книги
+var BOOK_RESUME_TITLE = 'Продолжить с закладки';
+var BOOK_START_TITLE = 'Начать с начала';
+
+// v0.0.20: исполнители — подписки из коллекции, релизы артиста, треки релиза.
+// Полные запросы с обложками и фолбэки без них (на случай, если поле не принято схемой)
+const Q_COLLECTION_ARTISTS = 'query getCollectionArtists { collection { artists { id title image { src } } } }';
+const Q_COLLECTION_ARTISTS_MIN = 'query getCollectionArtists { collection { artists { id title } } }';
+const Q_ARTIST = 'query getArtist($ids: [ID!]!) { getArtists(ids: $ids) { id title releases { id title image { src } } } }';
+const Q_ARTIST_MIN = 'query getArtist($ids: [ID!]!) { getArtists(ids: $ids) { id title releases { id title } } }';
+const Q_RELEASE = 'query getRelease($ids: [ID!]!) { getReleases(ids: $ids) { id title tracks { id } } }';
+
+// v0.0.22: альбомы и подкасты из коллекции; v0.0.24: книги
+// Полные запросы с обложками и фолбэки без них
+const Q_COLLECTION_RELEASES = 'query getCollectionReleases { collection { releases { id title image { src } } } }';
+const Q_COLLECTION_RELEASES_MIN = 'query getCollectionReleases { collection { releases { id title } } }';
+const Q_COLLECTION_PODCASTS = 'query getCollectionPodcasts { collection { podcasts { id title image { src } } } }';
+const Q_COLLECTION_PODCASTS_MIN = 'query getCollectionPodcasts { collection { podcasts { id title } } }';
+const Q_COLLECTION_BOOKS = 'query getCollectionBooks { collection { books { id title image { src } } } }';
+const Q_COLLECTION_BOOKS_MIN = 'query getCollectionBooks { collection { books { id title } } }';
+const Q_PODCAST = 'query getPodcasts($ids: [ID!]!) { getPodcasts(ids: $ids) { id title episodes { id } } }';
+const Q_BOOK = 'query getBooks($ids: [ID!]!) { getBooks(ids: $ids) { id title image { src } chapters { id } } }';
+
+// Качества Звука: mid — 128 kbps, high — 320 kbps, flac — по подписке.
+// Цепочка деградации: если качество недоступно, пробуем следующее по списку.
+const QUALITY_FALLBACK = {
+  'flac': ['flac', 'high', 'mid'],
+  'high': ['high', 'mid'],
+  'mid': ['mid']
+};
+
+// Хосты REST-эндпоинта потока; пробуем по очереди
+const STREAM_HOSTS = ['https://zvuk.com', 'https://api.zvuk.com'];
+
+function Zvuk(context) {
+  var self = this;
+
+  self.context = context;
+  self.commandRouter = self.context.coreCommand;
+  self.logger = self.context.logger;
+  self.configManager = self.context.configManager;
+
+  self.config = new vconf();
+  self.token = null;
+  // Кэш метаданных по id трека — для getState и ссылка → трек
+  self._metaCache = {};
+  self._streamToTrack = {};
+  // v0.0.32: ретаги и догляд тегов MPD
+  self._retagInfo = null;
+  self._retagTimers = [];
+  self._lastRetagAt = 0;
+  // Откуда открыт плейлист (Мой поток/Плейлисты) — для prev
+  self._plParents = {};
+  // v0.0.20: prev для релизов (релиз → свой артист или раздел «Альбомы», v0.0.22)
+  self._releaseParents = {};
+  // v0.0.26: радио — каталог станций, ffmpeg-мосты, состояние для getState
+  self.radio = new Radio(self.logger, self);
+  self._radioNow = null;
+  self._radioStreamUrl = null;
+  // v0.0.35: реестр глав книг — они играются через мост без ID3-тегов
+  self._bookChapters = {};
+  self._bookChapterPath = '/data/configuration/music_service/zvuk/book_chapters.json';
+  self._bookMeta = {};
+  self._bookMetaPath = '/data/configuration/music_service/zvuk/book_meta.json';
+  self._bookBridgeActive = false;
+  // v0.0.34: последний запущенный трек — резерв опознания для догляда
+  self._lastLaunchedTrackId = null;
+  self._lastLaunchedAt = 0;
+  // v0.0.55: закладки книг — автосейв и resume с последнего сохранённого места
+  self._bookMarks = {};
+  self._bookMarksPath = '/data/configuration/music_service/zvuk/book_marks.json';
+  self._marksTimer = null;
+  self._marksCleanupTimer = null;
+  self._pendingBookSeek = null; // { chapterId, seek, saved, rollback }
+}
+
+Zvuk.prototype.getConfigurationFiles = function () {
+  return ['config.json'];
+};
+
+Zvuk.prototype.getPluginId = function () {
+  return 'music_service/zvuk';
+};
+
+Zvuk.prototype.onVolumioStart = function () {
+  var self = this;
+  var defer = libQ.defer();
+
+  try {
+    var configFile = '/data/configuration/music_service/zvuk/config.json';
+    if (!fs.existsSync(configFile)) {
+      fs.mkdirSync(path.dirname(configFile), { recursive: true });
+      fs.copyFileSync(path.join(__dirname, 'config.json'), configFile);
+    }
+    self.config.loadFile(configFile);
+  } catch (e) {
+    self.logger.error('ZVUK: config load failed: ' + e);
+  }
+
+  // v0.0.58: каждый файл грузится независимо — падение одного не топит остальные
+  var savedChapters = self._loadJsonSafe(self._bookChapterPath, 'реестр глав');
+  if (savedChapters) { self._bookChapters = savedChapters; }
+  var n = Object.keys(self._bookChapters).length;
+  if (n) { self.logger.info('ZVUK: реестр глав книг восстановлен (' + n + ' глав)'); }
+
+  var savedMeta = self._loadJsonSafe(self._bookMetaPath, 'меты глав');
+  if (savedMeta) { self._bookMeta = savedMeta; }
+
+  // v0.0.55: восстановление закладок книг (переживают перезапуск и выключение)
+  var savedMarks = self._loadJsonSafe(self._bookMarksPath, 'закладки');
+  if (savedMarks) { self._bookMarks = savedMarks; }
+  var nm0 = Object.keys(self._bookMarks).length;
+  if (nm0) { self.logger.info('ZVUK: закладки книг восстановлены (' + nm0 + ')'); }
+
+  defer.resolve({});
+  return defer.promise;
+};
+
+Zvuk.prototype.onStart = function () {
+  var self = this;
+  var defer = libQ.defer();
+
+  self.mpdPlugin = self.commandRouter.pluginManager.getPlugin('music_service', 'mpd');
+  self.token = self.config.get('token') || null;
+  self.logger.info('ZVUK: plugin starting, token set: ' + (self.token ? 'yes' : 'no'));
+
+  // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
+  try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
+  self.logger.info('ZVUK: плагин v0.0.60 запущен (мост книг: строка-ссылка + реестр глав; закладки книг + строки запуска; независимая загрузка + атомарные записи)');
+
+  // v0.0.55: автосейв закладок — раз в 10 с, пишет только при сдвиге позиции
+  try { self._bookMarksTick(); } catch (e) {}
+  if (self._marksTimer) { clearInterval(self._marksTimer); }
+  self._marksTimer = setInterval(function () { self._bookMarksTick(); }, 10000);
+  // v0.0.55: чистка закладок по сердечкам — раз в час, первая через 20 с
+  if (self._marksCleanupTimer) { clearInterval(self._marksCleanupTimer); }
+  self._marksCleanupTimer = setInterval(function () { self._cleanupBookMarks(); }, 3600000);
+  setTimeout(function () { try { self._cleanupBookMarks(); } catch (e) {} }, 20000);
+
+  // v0.0.32: догляд тегов — независимая от фильтра защита от затирания MPD
+  try { self._installTagWatcher(); } catch (e) { self.logger.error('ZVUK: tag watcher: ' + e); }
+
+  // Регистрация источника «Звук» в сетке источников
+  self.commandRouter.volumioAddToBrowseSources({
+    name: 'Звук',
+    uri: 'zvuk',
+    plugin_type: 'music_service',
+    plugin_name: 'zvuk',
+    albumart: '/albumart?sourceicon=music_service/zvuk/icons/zvuk.png'
+  });
+
+  defer.resolve({});
+  return defer.promise;
+};
+
+Zvuk.prototype.onStop = function () {
+  var self = this;
+  var defer = libQ.defer();
+
+  // Убираем источник из сетки, когда плагин остановлен
+  self.commandRouter.volumioRemoveBrowseSources('zvuk');
+  // v0.0.26: гасим ffmpeg-мосты радио
+  try { self.radio.stopAllBridges(); } catch (e) {}
+  // v0.0.36: мост книги гасится вместе со всеми
+  try { self.radio.stopBookBridge(); } catch (e) {}
+  // v0.0.35: мост книги — тот же реестр мостов, гасится вместе со всеми
+  self._bookBridgeActive = false;
+  // v0.0.55: сохраняем последнее место и гасим таймеры закладок
+  try { self._saveBookMarkNow(); } catch (e) {}
+  if (self._marksTimer) { clearInterval(self._marksTimer); self._marksTimer = null; }
+  if (self._marksCleanupTimer) { clearInterval(self._marksCleanupTimer); self._marksCleanupTimer = null; }
+
+  defer.resolve({});
+  return defer.promise;
+};
+
+// ---------- Настройки плагина ----------
+
+Zvuk.prototype.getUIConfig = function () {
+  var self = this;
+  var defer = libQ.defer();
+  var lang_code = self.commandRouter.sharedVars.get('language_code');
+
+  self.commandRouter.i18nJson(__dirname + '/i18n/strings_' + lang_code + '.json',
+    __dirname + '/i18n/strings_en.json',
+    __dirname + '/UIConfig.json',
+    self,
+    function () { return self.config; },
+    function () { return { lang: lang_code }; })
+    .then(function (uiconf) {
+      try {
+        // v0.0.11: живой статус токена и качества в описании первой секции
+        var token = self.config.get('token');
+        var tokenPhrase = token
+          ? 'Токен загружен.'
+          : 'Загрузите токен: скопируйте его со страницы zvuk.com/api/tiny/profile и вставьте в поле ниже.';
+        var q = self.config.get('quality');
+        var qLabels = { mid: 'Mid — 128 kbps', high: 'High — 320 kbps', flac: 'Flac — без потерь (нужна подписка)' };
+        var qualityPhrase = q ? ('Выбрано качество: ' + (qLabels[q] || q) + '.') : 'Выберите качество.';
+        if (uiconf.sections && uiconf.sections.length > 0) {
+          uiconf.sections[0].description = tokenPhrase + ' ' + qualityPhrase;
+          if (token) {
+            var content = uiconf.sections[0].content || [];
+            content.forEach(function (item) { if (item && item.id === 'token') { item.hidden = true; } });
+            content.push({
+              id: 'clearToken',
+              type: 'button',
+              element: 'button',
+              label: 'Стереть токен',
+              onClick: { type: 'plugin', endpoint: 'music_service/zvuk', method: 'clearToken' }
+            });
+            uiconf.sections[0].content = content;
+          }
+        }
+        // v0.0.11: секция «Обновления»
+        var sections = uiconf.sections || [];
+        var hasUpdates = sections.some(function (s) { return s && s.id === 'zvuk_updates'; });
+        if (!hasUpdates) {
+          uiconf.sections.push({
+            id: 'zvuk_updates',
+            label: 'Обновления',
+            description: self._updatesDescription(),
+            content: [
+              {
+                id: 'checkUpdates',
+                type: 'button',
+                element: 'button',
+                label: 'Проверить обновления',
+                onClick: { type: 'plugin', endpoint: 'music_service/zvuk', method: 'checkForUpdate' }
+              },
+              {
+                id: 'updateRestart',
+                type: 'button',
+                element: 'button',
+                label: 'Обновить и перезапустить',
+                onClick: { type: 'plugin', endpoint: 'music_service/zvuk', method: 'updateAndRestart' }
+              }
+            ]
+          });
+        }
+      } catch (e) {
+        self.logger.error('ZVUK: uiconf decorate failed: ' + e);
+      }
+      defer.resolve(uiconf);
+    })
+    .fail(function (e) {
+      defer.reject(new Error(e));
+    });
+
+  return defer.promise;
+};
+
+Zvuk.prototype.setUIConfig = function (data) {
+  var self = this;
+  var defer = libQ.defer();
+  defer.resolve({});
+  return defer.promise;
+};
+
+Zvuk.prototype.saveOptions = function (data) {
+  var self = this;
+  var defer = libQ.defer();
+
+  try {
+    if (data && data.token !== undefined) {
+      self.config.set('token', data.token);
+    }
+    if (data && data.quality) {
+      var q = (typeof data.quality === 'object') ? (data.quality.value || '') : data.quality;
+      // Совместимость со старыми настройками: low = mid
+      if (q === 'low') { q = 'mid'; }
+      self.config.set('quality', q);
+    }
+    self.token = self.config.get('token') || null;
+    self.logger.info('ZVUK: options saved, token set: ' + (self.token ? 'yes' : 'no') +
+      ', quality: ' + self.config.get('quality'));
+
+    // Тост: подтверждение сохранения
+    self.commandRouter.pushToastMessage('success', 'Звук',
+      'Настройки сохранены, токен: ' + (self.token ? 'задан' : 'не задан'));
+
+    // v0.0.11: обновить описание секции без переоткрытия страницы настроек
+    self._pushUIConfig();
+
+    defer.resolve({});
+  } catch (e) {
+    defer.reject(new Error(e));
+  }
+
+  return defer.promise;
+};
+
+// ---------- API Звука ----------
+
+Zvuk.prototype._gql = function (query, op, variables) {
+  var self = this;
+  var defer = libQ.defer();
+
+  if (!self.token) {
+    defer.reject(new Error('Токен не задан — введите его в настройках плагина Звук'));
+    return defer.promise;
+  }
+
+  var body = JSON.stringify({ query: query, operationName: op, variables: variables || {} });
+  var req = https.request({
+    hostname: 'zvuk.com',
+    path: '/api/v1/graphql',
+    method: 'POST',
+    headers: {
+      'X-Auth-Token': self.token,
+      'Content-Type': 'application/json',
+      'Accept': 'application/json, text/plain, */*',
+      'Referer': 'https://zvuk.com/',
+      'Origin': 'https://zvuk.com',
+      'User-Agent': UA,
+      'Content-Length': Buffer.byteLength(body)
+    }
+  }, function (res) {
+    var chunks = [];
+    res.on('data', function (c) { chunks.push(c); });
+    res.on('end', function () {
+      var text = Buffer.concat(chunks).toString('utf8');
+      if (res.statusCode === 401 || res.statusCode === 403) {
+        defer.reject(new Error('Звук не принял токен — скопируйте свежий со страницы zvuk.com/api/tiny/profile'));
+        return;
+      }
+      var data;
+      try { data = JSON.parse(text || '{}'); } catch (e) {
+        defer.reject(new Error('Звук вернул не JSON (возможно, антибот-страница)'));
+        return;
+      }
+      if (data.errors) {
+        defer.reject(new Error('Звук: ' + String(JSON.stringify(data.errors)).slice(0, 200)));
+        return;
+      }
+      defer.resolve(data.data || {});
+    });
+  });
+  req.on('error', function (e) { defer.reject(new Error('Звук: нет связи (' + e.message + ')')); });
+  req.setTimeout(15000, function () {
+    req.destroy();
+    defer.reject(new Error('Звук: таймаут запроса'));
+  });
+  req.write(body);
+  req.end();
+
+  return defer.promise;
+};
+
+// GET-запрос к REST API Звука (например, api/tiny/track/stream)
+Zvuk.prototype._rest = function (url) {
+  var self = this;
+  var defer = libQ.defer();
+
+  var req = https.request(url, {
+    method: 'GET',
+    headers: {
+      'X-Auth-Token': self.token || '',
+      'Accept': 'application/json, text/plain, */*',
+      'Referer': 'https://zvuk.com/',
+      'User-Agent': UA
+    }
+  }, function (res) {
+    var chunks = [];
+    res.on('data', function (c) { chunks.push(c); });
+    res.on('end', function () {
+      var text = Buffer.concat(chunks).toString('utf8');
+      if (res.statusCode === 401 || res.statusCode === 403) {
+        defer.reject(new Error('Звук не принял токен (HTTP ' + res.statusCode + ')'));
+        return;
+      }
+      if (res.statusCode !== 200) {
+        defer.reject(new Error('Звук REST: HTTP ' + res.statusCode));
+        return;
+      }
+      var data;
+      try { data = JSON.parse(text || '{}'); } catch (e) {
+        defer.reject(new Error('Звук REST вернул не JSON'));
+        return;
+      }
+      defer.resolve(data);
+    });
+  });
+  req.on('error', function (e) { defer.reject(new Error('Звук: нет связи (' + e.message + ')')); });
+  req.setTimeout(15000, function () {
+    req.destroy();
+    defer.reject(new Error('Звук: таймаут запроса'));
+  });
+  req.end();
+
+  return defer.promise;
+};
+
+// Поиск первой http-ссылки в JSON-ответе (формат ответа может меняться)
+function findStreamUrl(obj, depth) {
+  if (depth > 5 || obj === null || obj === undefined) { return null; }
+  if (typeof obj === 'string') {
+    return /^https?:\/\//.test(obj) ? obj : null;
+  }
+  if (typeof obj !== 'object') { return null; }
+  // Сначала смотрим в ключи, где ссылка бывает чаще всего
+  var preferred = ['stream', 'url', 'stream_url', 'high', 'mid', 'flac', 'data'];
+  for (var i = 0; i < preferred.length; i++) {
+    if (preferred[i] in obj) {
+      var found = findStreamUrl(obj[preferred[i]], depth + 1);
+      if (found) { return found; }
+    }
+  }
+  var keys = Object.keys(obj);
+  for (var j = 0; j < keys.length; j++) {
+    var found2 = findStreamUrl(obj[keys[j]], depth + 1);
+    if (found2) { return found2; }
+  }
+  return null;
+}
+
+// Прямая ссылка на поток через GraphQL (фолбэк)
+Zvuk.prototype._streamFromGql = function (trackId, quality) {
+  var self = this;
+  return self._gql(Q_STREAM, 'getMedia', { ids: [String(trackId)] })
+    .then(function (data) {
+      var list = data.getTracks || [];
+      var t = list[0] || {};
+      var stream = t.stream || t.media || {};
+      return findStreamUrl(stream[quality] || stream, 0);
+    });
+};
+
+// Прямая ссылка на поток: REST по двум хостам → GraphQL. Возвращает промис со ссылкой.
+Zvuk.prototype._streamRequest = function (trackId, quality) {
+  var self = this;
+  var defer = libQ.defer();
+
+  var urls = STREAM_HOSTS.map(function (h) {
+    return h + '/api/tiny/track/stream?item=' + encodeURIComponent(trackId) + '&quality=' + encodeURIComponent(quality);
+  });
+
+  function tryNext(idx) {
+    if (idx >= urls.length) {
+      // REST не ответил ссылкой — пробуем GraphQL
+      self.logger.info('ZVUK: REST stream failed, trying GraphQL fallback');
+      self._streamFromGql(trackId, quality)
+        .then(function (url) {
+          if (!url) { defer.reject(new Error('Звук не отдал ссылку на поток (GraphQL)')); }
+          else { defer.resolve(url); }
+        })
+        .fail(function (e) { defer.reject(e); });
+      return;
+    }
+    self._rest(urls[idx])
+      .then(function (data) {
+        var url = findStreamUrl(data, 0);
+        if (!url) {
+          self.logger.info('ZVUK: no stream url in response from ' + urls[idx].split('/api/')[0]);
+          tryNext(idx + 1);
+          return;
+        }
+        defer.resolve(url);
+      })
+      .fail(function (e) {
+        self.logger.info('ZVUK: stream host failed (' + urls[idx].split('/api/')[0] + '): ' + e.message);
+        tryNext(idx + 1);
+      });
+  }
+
+  tryNext(0);
+  return defer.promise;
+};
+
+// Ссылка на поток с цепочкой деградации качества (flac → high → mid)
+Zvuk.prototype.getStreamUrl = function (trackId) {
+  var self = this;
+  var requested = (self.config.get('quality') || 'high');
+  if (requested === 'low') { requested = 'mid'; }
+  var chain = QUALITY_FALLBACK[requested] || ['high', 'mid'];
+
+  function attempt(idx) {
+    var q = chain[idx];
+    return self._streamRequest(trackId, q)
+      .then(function (url) {
+        if (q !== requested) {
+          self.logger.info('ZVUK: quality ' + requested + ' unavailable, playing ' + q);
+        }
+        return url;
+      })
+      .fail(function (e) {
+        var msg = String(e && e.message ? e.message : e);
+        // Токен не принят — деградировать бессмысленно, отдаём ошибку
+        if (msg.indexOf('не принял токен') !== -1) { throw e; }
+        if (idx + 1 < chain.length) {
+          self.logger.info('ZVUK: stream via ' + q + ' failed: ' + msg + ' — trying ' + chain[idx + 1]);
+          return attempt(idx + 1);
+        }
+        throw e;
+      });
+  }
+
+  return attempt(0);
+};
+
+// ---------- Преобразование API → элементы Volumio ----------
+
+function cover(node) {
+  var img = (node || {}).image || {};
+  var src = (img.src || '').replace('{size}', '400x400');
+  // v0.0.25: у части плейлистов API отдаёт путь без хоста (/static/...) —
+  // дописываем домен, иначе Volumio не может скачать картинку
+  if (src && src.charAt(0) === '/') { src = 'https://zvuk.com' + src; }
+  return src;
+}
+
+// v0.0.27: лечение «кракозябр» в метаданных аудиокниг (у части каталога Звука
+// русские строки приходят перекодированными: байты CP1251, прочитанные как Latin-1).
+// Кандидат — строка целиком из символов до U+00FF; если после обратного
+// декодирования появился кириллический текст, меняем на него.
+// Корректные строки не трогаются: в них есть символы выше Latin-1 либо нет кириллицы.
+var _CP1251_HI = 'АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдежзийклмнопрстуфхцчшщъыьэюя';
+var _CP1251_SPECIAL = { 0xA8: 'Ё', 0xB8: 'ё', 0xB9: '№', 0xAB: '«', 0xBB: '»',
+  0x85: '…', 0x91: '\u2018', 0x92: '\u2019', 0x93: '\u201C', 0x94: '\u201D', 0x96: '\u2013', 0x97: '\u2014' };
+// v0.0.32: грубая детекция кракозябр (CP1251, прочитанный как Latin-1)
+Zvuk.prototype._looksMojibake = function (s) {
+  if (typeof s !== 'string' || !s) { return false; }
+  var bad = 0, n = 0;
+  for (var i = 0; i < s.length; i++) {
+    var c = s.charCodeAt(i);
+    if (c < 32) { continue; }
+    n++;
+    if (c >= 0xC0 && c <= 0xFF) { bad++; }
+  }
+  if (n === 0) { return false; }
+  return bad / n > 0.2;
+};
+
+function fixMojibake(s) {
+  if (typeof s !== 'string' || !s) { return s; }
+  for (var i = 0; i < s.length; i++) {
+    if (s.charCodeAt(i) > 255) { return s; } // есть символы выше Latin-1 — строка корректна
+  }
+  var out = '';
+  for (var j = 0; j < s.length; j++) {
+    var b = s.charCodeAt(j);
+    out += (b < 0x80) ? s.charAt(j) : (b >= 0xC0 ? _CP1251_HI.charAt(b - 0xC0) : (_CP1251_SPECIAL[b] || s.charAt(j)));
+  }
+  var cyr = 0;
+  for (var k = 0; k < out.length; k++) {
+    var cc = out.charCodeAt(k);
+    if (cc >= 0x400 && cc <= 0x4FF) { cyr++; }
+  }
+  return cyr >= 3 ? out : s;
+}
+
+function artistsStr(node) {
+  var names = ((node || {}).artists || [])
+    .map(function (a) { return fixMojibake(a.title) || ''; })
+    .filter(function (t) { return t; });
+  return names.join(', ');
+}
+
+function trackToItem(t) {
+  if (!t || t.id === null || t.id === undefined || !t.title) { return null; }
+  var rel = t.release || {};
+  var art = cover(rel);
+  if (!art && t.artists) {
+    for (var i = 0; i < t.artists.length; i++) {
+      art = cover(t.artists[i]);
+      if (art) { break; }
+    }
+  }
+  return {
+    service: 'zvuk',
+    type: 'song',
+    title: fixMojibake(t.title),
+    name: fixMojibake(t.title),
+    artist: fixMojibake(artistsStr(t)),
+    album: fixMojibake(rel.title || ''),
+    albumart: art,
+    icon: art ? undefined : 'fa fa-music',
+    uri: 'zvuk/track/' + t.id,
+    duration: t.duration || 0
+  };
+}
+
+// v0.0.25: сортировка глав книги — числовые названия по номеру («2» раньше «10»),
+// остальные по алфавиту; числовые идут первыми
+function chapterTitleKey(t) {
+  var s = String(t || '').trim();
+  return /^\d+$/.test(s) ? [0, parseInt(s, 10), ''] : [1, 0, s.toLowerCase()];
+}
+function chapterCompare(a, b) {
+  var ka = chapterTitleKey(a && a.title), kb = chapterTitleKey(b && b.title);
+  if (ka[0] !== kb[0]) { return ka[0] - kb[0]; }
+  if (ka[0] === 0) { return ka[1] - kb[1]; }
+  return ka[2] < kb[2] ? -1 : (ka[2] > kb[2] ? 1 : 0);
+}
+
+// Метаданные треков одним пакетным запросом
+// v0.0.40: обложка и исполнитель главы — из данных книги
+Zvuk.prototype._applyBookMeta = function (item) {
+  var self = this;
+  if (!item) { return item; }
+  var tid = self._trackIdFromUri(item.uri);
+  var bm = tid && self._bookMeta && self._bookMeta[tid];
+  if (!bm) { return item; }
+  var artist = item.artist ? String(item.artist).trim() : '';
+  var wasVA = !artist || /^various artists$/i.test(artist);
+  // v0.0.52: первый столбец (исполнитель) — название книги, как в 0.0.40;
+  // дубль убран из второго столбца — альбом главы не подменяем названием книги
+  if (wasVA) { item.artist = bm.album || item.artist; }
+  if (bm.album) { item.album = ''; }
+  if (bm.albumart) { item.albumart = bm.albumart; item.icon = undefined; }
+  return item;
+};
+
+Zvuk.prototype._getTracksMeta = function (ids) {
+  var self = this;
+  if (!ids || !ids.length) { return libQ.resolve([]); }
+  return self._gql(Q_TRACKS, 'getTracks', { ids: ids })
+    .then(function (data) {
+      return (data.getTracks || []).map(trackToItem).filter(function (x) { return x; }).map(function (x) { return self._applyBookMeta(x); });
+    });
+};
+
+Zvuk.prototype._getLikedTracks = function () {
+  var self = this;
+  return self._gql(Q_USER_TRACKS, 'userTracks', { orderBy: 'dateAdded', orderDirection: 'desc' })
+    .then(function (data) {
+      var rows = ((data.collection || {}).tracks) || [];
+      var order = {};
+      var ids = [];
+      rows.forEach(function (r, i) {
+        if (r.id !== null && r.id !== undefined) {
+          var sid = String(r.id);
+          order[sid] = i;
+          ids.push(sid);
+        }
+      });
+      if (!ids.length) { return []; }
+      return self._getTracksMeta(ids).then(function (items) {
+        items.sort(function (a, b) {
+          return (order[a.uri.replace('zvuk/track/', '')] || 0) - (order[b.uri.replace('zvuk/track/', '')] || 0);
+        });
+        return items;
+      });
+    });
+};
+
+Zvuk.prototype._getUserPlaylists = function () {
+  var self = this;
+  return self._gql(Q_COLLECTION_PLAYLISTS, 'getCollection', {})
+    .then(function (data) {
+      var list = ((data.collection || {}).playlists) || [];
+      return list.filter(function (p) { return p && p.id !== null && p.title; }).map(function (p) {
+        return {
+          service: 'zvuk',
+          type: 'folder',
+          title: p.title,
+          albumart: cover(p),
+          icon: cover(p) ? undefined : 'fa fa-list',
+          uri: 'zvuk/playlist/' + p.id
+        };
+      });
+    });
+};
+
+Zvuk.prototype._getPlaylistTracks = function (playlistId) {
+  var self = this;
+  return self._gql(Q_PLAYLIST, 'getPlaylists', { ids: [String(playlistId)] })
+    .then(function (data) {
+      var list = data.getPlaylists || [];
+      var p = list[0] || {};
+      return (p.tracks || []).map(trackToItem).filter(function (x) { return x; }).map(function (x) { return self._applyBookMeta(x); });
+    });
+};
+
+// ---------- Исполнители (v0.0.20) ----------
+
+// Список подписок из коллекции; v0.0.21: без кэша — новые подписки появляются сразу
+Zvuk.prototype._getCollectionArtists = function () {
+  var self = this;
+  return self._gql(Q_COLLECTION_ARTISTS, 'getCollectionArtists', {})
+    .then(function (data) {
+      return ((data.collection || {}).artists) || [];
+    })
+    .fail(function (e) {
+      self.logger.info('ZVUK: collection artists (full) failed, trying minimal: ' + e);
+      return self._gql(Q_COLLECTION_ARTISTS_MIN, 'getCollectionArtists', {})
+        .then(function (data) {
+          return ((data.collection || {}).artists) || [];
+        });
+    });
+};
+
+// Релизы артиста; полный запрос с обложками и фолбэк без них
+Zvuk.prototype._getArtistReleases = function (artistId) {
+  var self = this;
+  function pick(data) {
+    var a = (data.getArtists || [])[0];
+    if (!a) { throw new Error('Звук: артист не найден'); }
+    return a;
+  }
+  return self._gql(Q_ARTIST, 'getArtist', { ids: [String(artistId)] })
+    .then(pick)
+    .fail(function (e) {
+      self.logger.info('ZVUK: artist releases (full) failed, trying minimal: ' + e);
+      return self._gql(Q_ARTIST_MIN, 'getArtist', { ids: [String(artistId)] }).then(pick);
+    });
+};
+
+// Треки релиза: только id — метаданные добирает пакетный _getTracksMeta
+Zvuk.prototype._getReleaseTracks = function (releaseId) {
+  var self = this;
+  return self._gql(Q_RELEASE, 'getRelease', { ids: [String(releaseId)] })
+    .then(function (data) {
+      var r = (data.getReleases || [])[0];
+      if (!r) { throw new Error('Звук: релиз не найден'); }
+      var tids = (r.tracks || [])
+        .map(function (t) { return (t && t.id !== undefined) ? String(t.id) : null; })
+        .filter(function (x) { return x; });
+      return { release: r, trackIds: tids };
+    });
+};
+
+// ---------- Альбомы и подкасты (v0.0.22), книги (v0.0.24) ----------
+
+// Релизы из коллекции («Альбомы»); полный запрос с обложками и фолбэк без них
+Zvuk.prototype._getCollectionReleases = function () {
+  var self = this;
+  return self._gql(Q_COLLECTION_RELEASES, 'getCollectionReleases', {})
+    .then(function (data) {
+      return ((data.collection || {}).releases) || [];
+    })
+    .fail(function (e) {
+      self.logger.info('ZVUK: collection releases (full) failed, trying minimal: ' + e);
+      return self._gql(Q_COLLECTION_RELEASES_MIN, 'getCollectionReleases', {})
+        .then(function (data) {
+          return ((data.collection || {}).releases) || [];
+        });
+    });
+};
+
+// Подкасты из коллекции; полный запрос с обложками и фолбэк без них
+Zvuk.prototype._getCollectionPodcasts = function () {
+  var self = this;
+  return self._gql(Q_COLLECTION_PODCASTS, 'getCollectionPodcasts', {})
+    .then(function (data) {
+      return ((data.collection || {}).podcasts) || [];
+    })
+    .fail(function (e) {
+      self.logger.info('ZVUK: collection podcasts (full) failed, trying minimal: ' + e);
+      return self._gql(Q_COLLECTION_PODCASTS_MIN, 'getCollectionPodcasts', {})
+        .then(function (data) {
+          return ((data.collection || {}).podcasts) || [];
+        });
+    });
+};
+
+// Эпизоды подкаста: только id — метаданные добирает пакетный _getTracksMeta
+Zvuk.prototype._getPodcastEpisodes = function (podcastId) {
+  var self = this;
+  return self._gql(Q_PODCAST, 'getPodcasts', { ids: [String(podcastId)] })
+    .then(function (data) {
+      var p = (data.getPodcasts || [])[0];
+      if (!p) { throw new Error('Звук: подкаст не найден'); }
+      var ids = (p.episodes || [])
+        .map(function (e) { return (e && e.id !== undefined) ? String(e.id) : null; })
+        .filter(function (x) { return x; });
+      return { title: p.title || 'Подкаст', itemIds: ids };
+    });
+};
+
+// Книги из коллекции; полный запрос с обложками и фолбэк без них
+Zvuk.prototype._getCollectionBooks = function () {
+  var self = this;
+  return self._gql(Q_COLLECTION_BOOKS, 'getCollectionBooks', {})
+    .then(function (data) {
+      return ((data.collection || {}).books) || [];
+    })
+    .fail(function (e) {
+      self.logger.info('ZVUK: collection books (full) failed, trying minimal: ' + e);
+      return self._gql(Q_COLLECTION_BOOKS_MIN, 'getCollectionBooks', {})
+        .then(function (data) {
+          return ((data.collection || {}).books) || [];
+        });
+    });
+};
+
+// Главы книги: только id — метаданные добирает пакетный _getTracksMeta
+// (разведка подтвердила: getTracks опознаёт главы книг как треки)
+Zvuk.prototype._getBookChapters = function (bookId) {
+  var self = this;
+  return self._gql(Q_BOOK, 'getBooks', { ids: [String(bookId)] })
+    .then(function (data) {
+      var b = (data.getBooks || [])[0];
+      if (!b) { throw new Error('Звук: книга не найдена'); }
+      var ids = (b.chapters || [])
+        .map(function (c) { return (c && c.id !== undefined) ? String(c.id) : null; })
+        .filter(function (x) { return x; });
+      // v0.0.37/0.0.38: помечаем главы при любом обращении — browse и explodeUri,
+      // реестр жив на диске, мост включается с первого раза
+      var self0 = self;
+      var bmeta = { album: fixMojibake(b.title || 'Книга'), albumart: cover(b), bookId: String(bookId) }; // v0.0.55
+      ids.forEach(function (id) {
+        self0._bookChapters[id] = true;
+        self0._bookMeta[id] = bmeta;
+      });
+      try {
+        require('fs').mkdirSync(require('path').dirname(self0._bookChapterPath), { recursive: true });
+        self0._atomicWrite(self0._bookChapterPath, JSON.stringify(self0._bookChapters));
+        self0._atomicWrite(self0._bookMetaPath, JSON.stringify(self0._bookMeta));
+      } catch (e) {}
+      return { title: b.title || 'Книга', itemIds: ids };
+    });
+};
+
+// ---------- Синтез-потоки (v0.0.15) ----------
+
+// Прямая ссылка zvuk.com → service-ссылка плагина
+Zvuk.prototype._webLinkToZvukUri = function (uri) {
+  if (typeof uri !== 'string') { return null; }
+  var m = uri.match(/^(https?:\/\/)?(www\.)?zvuk\.com\/(playlist|track)\/(\d+)/i);
+  if (!m) { return null; }
+  return 'zvuk/' + m[3] + '/' + m[4];
+};
+
+// Синтез-потоки (v0.0.15): id 1..6; каждый спрашиваем отдельно —
+// несуществующий id не должен рушить весь список
+Zvuk.prototype._getSynthStreams = function () {
+  var self = this;
+  var jobs = SYNTH_IDS.map(function (sid) {
+    return self._gql(Q_SYNTH, 'getSynth', { ids: [sid] })
+      .then(function (data) {
+        var p = (data.synthesisPlaylist || [])[0];
+        if (!p || !p.tracks || !p.tracks.length) { return null; }
+        return p;
+      })
+      .fail(function () { return null; });
+  });
+  return libQ.all(jobs).then(function (results) {
+    return results.filter(function (p) { return p; }).map(function (p) {
+      return {
+        service: 'zvuk', type: 'folder',
+        title: 'Поток ' + String(p.id),
+        icon: 'fa fa-rss',
+        uri: 'zvuk/synth/' + String(p.id)
+      };
+    });
+  });
+};
+
+// Треки синтез-потока: id из synthesisPlaylist, метаданные — пакетный getTracks
+Zvuk.prototype._getSynthTracks = function (synthId) {
+  var self = this;
+  return self._gql(Q_SYNTH, 'getSynth', { ids: [String(synthId)] })
+    .then(function (data) {
+      var p = (data.synthesisPlaylist || [])[0] || {};
+      var tids = (p.tracks || [])
+        .map(function (t) { return (t && t.id !== undefined) ? String(t.id) : null; })
+        .filter(function (x) { return x; });
+      if (!tids.length) { return []; }
+      return self._getTracksMeta(tids);
+    });
+};
+
+// ---------- Воспроизведение ----------
+
+// id трека из service-ссылки
+Zvuk.prototype._trackIdFromUri = function (uri) {
+  if (typeof uri !== 'string') { return null; }
+  var m = uri.match(/^zvuk\/track\/(\d+)/);
+  return m ? m[1] : null;
+};
+
+// Кэшируем метаданные: id → элемент, потоковая ссылка → id
+Zvuk.prototype._rememberMeta = function (item) {
+  var self = this;
+  if (!item) { return; }
+  var tid = self._trackIdFromUri(item.uri);
+  if (tid) { self._metaCache[tid] = item; }
+};
+
+// Превращение service-ссылки в элементы очереди Volumio.
+// Одиночный трек, плейлист и «Избранное» поддерживаются напрямую.
+Zvuk.prototype.explodeUri = function (uri) {
+  var self = this;
+  var defer = libQ.defer();
+
+  self.logger.info('ZVUK: explodeUri ' + uri);
+
+  // v0.0.12: прямые ссылки zvuk.com/playlist/<id> и zvuk.com/track/<id>
+  var web = self._webLinkToZvukUri(uri);
+  if (web) {
+    self.logger.info('ZVUK: web link normalized to ' + web);
+    uri = web;
+  }
+
+  if (self._trackIdFromUri(uri)) {
+    var tid = self._trackIdFromUri(uri);
+    if (self._metaCache[tid]) {
+      self._applyBookMeta(self._metaCache[tid]);
+      defer.resolve([self._metaCache[tid]]);
+    } else {
+      self._getTracksMeta([tid])
+        .then(function (items) {
+          if (!items.length) { defer.reject(new Error('Звук: трек не найден')); return; }
+          self._rememberMeta(items[0]);
+          defer.resolve(items);
+        })
+        .fail(function (e) { defer.reject(e); });
+    }
+  } else if (uri === 'zvuk/favorites') {
+    self._getLikedTracks()
+      .then(function (items) {
+        items.forEach(function (i) { self._rememberMeta(i); });
+        defer.resolve(items);
+      })
+      .fail(function (e) { defer.reject(e); });
+  } else if (uri.indexOf('zvuk/playlist/') === 0) {
+    self._getPlaylistTracks(uri.replace('zvuk/playlist/', ''))
+      .then(function (items) {
+        items.forEach(function (i) { self._rememberMeta(i); });
+        defer.resolve(items);
+      })
+      .fail(function (e) { defer.reject(e); });
+  } else if (uri.indexOf('zvuk/synth/') === 0) {
+    self._getSynthTracks(uri.replace('zvuk/synth/', ''))
+      .then(function (items) {
+        items.forEach(function (i) { self._rememberMeta(i); });
+        defer.resolve(items);
+      })
+      .fail(function (e) { defer.reject(e); });
+  } else if (uri.indexOf('zvuk/release/') === 0) {
+    // v0.0.20: воспроизведение релиза целиком — через штатную очередь Volumio
+    self._getReleaseTracks(uri.replace('zvuk/release/', ''))
+      .then(function (res) {
+        return self._getTracksMeta(res.trackIds);
+      })
+      .then(function (items) {
+        items.forEach(function (i) { self._rememberMeta(i); });
+        defer.resolve(items);
+      })
+      .fail(function (e) { defer.reject(e); });
+  } else if (uri.indexOf('zvuk/podcast/') === 0) {
+    // v0.0.22: эпизоды подкаста играются штатными треками (разведка это подтвердила)
+    self._getPodcastEpisodes(uri.replace('zvuk/podcast/', ''))
+      .then(function (res) {
+        return self._getTracksMeta(res.itemIds);
+      })
+      .then(function (items) {
+        items.forEach(function (i) { self._rememberMeta(i); });
+        defer.resolve(items);
+      })
+      .fail(function (e) { defer.reject(e); });
+  } else if (uri.indexOf('zvuk/book/') === 0) {
+    // v0.0.24: главы книги играются штатными треками (разведка это подтвердила)
+    // v0.0.56: bookId объявлен (регрессия 0.0.55: ReferenceError убивал PLAY на обложке);
+    // суффиксы /resume и /start управляют поведением запуска
+    var uriB = uri.split('?')[0];
+    var bookId = uriB.replace('zvuk/book/', '').replace(/\/(resume|start)$/, '');
+    var bookMode = /\/resume$/.test(uriB) ? 'resume' : (/\/start$/.test(uriB) ? 'start' : 'plain');
+    self._getBookChapters(bookId)
+      .then(function (res) {
+        res.itemIds.forEach(function (id) { self._bookChapters[String(id)] = true; });
+        try { fs.mkdirSync(path.dirname(self._bookChapterPath), { recursive: true }); } catch (e) {}
+        try { self._atomicWrite(self._bookChapterPath, JSON.stringify(self._bookChapters)); } catch (e) {}
+        return self._getTracksMeta(res.itemIds);
+      })
+      .then(function (items) {
+        items.sort(chapterCompare); // v0.0.25: главы по порядку
+        self._pendingBookSeek = null;
+        // v0.0.56: resume — явный /resume, либо обычный uri книги с живой закладкой;
+        // /start всегда играет с первой главы
+        var wantResume = (bookMode === 'resume') || (bookMode === 'plain' && self._bookMarks[String(bookId)]);
+        if (bookMode === 'start') { wantResume = false; }
+        if (wantResume) { self._applyBookResume(items, bookId); }
+        items.forEach(function (i) { self._rememberMeta(i); });
+        defer.resolve(items);
+      })
+      .fail(function (e) { defer.reject(e); });
+  } else if (uri.indexOf('zvuk/radio/') === 0) {
+    // v0.0.26: радиостанция — одиночный элемент очереди, играет через clearAddPlayTrack
+    self.radio.getStation(uri.replace('zvuk/radio/', ''))
+      .then(function (st) {
+        var nm = st.name || 'Радио';
+        var dash = nm.indexOf(' - ');
+        defer.resolve([{
+          service: 'zvuk',
+          type: 'song',
+          title: dash > 0 ? nm.slice(0, dash) : nm,
+          artist: dash > 0 ? nm.slice(dash + 3) : 'Радио',
+          albumart: st.image && st.image.src ? st.image.src : undefined,
+          icon: (st.image && st.image.src) ? undefined : 'fa fa-bullhorn',
+          uri: uri
+        }]);
+      })
+      .fail(function (e) { defer.reject(e); });
+  } else {
+    defer.reject(new Error('ZVUK: не могу воспроизвести ' + uri));
+  }
+
+  return defer.promise;
+};
+
+// Определение трека для воспроизведения: Volumio передаёт объект трека,
+// для совместимости принимаем и индекс очереди (как в версии 0.0.7).
+Zvuk.prototype._trackFromCmd = function (cmd) {
+  var self = this;
+  if (cmd && typeof cmd === 'object' && cmd.uri) { return cmd; }
+  var q = self.commandRouter.stateMachine.playQueue;
+  if ((typeof cmd === 'number' || typeof cmd === 'string') && q && q[Number(cmd)]) {
+    return q[Number(cmd)];
+  }
+  return null;
+};
+
+// clearAddPlayTrack по образцу эталона: stop -> clear -> addid -> addtagid -> play.
+// addtagid вшивает название/исполнителя/альбом в очередь mpd, иначе плеер
+// мелькает сырой ссылкой потока (streamhq) вместо метаданных.
+Zvuk.prototype.clearAddPlayTrack = function (cmd) {
+  var self = this;
+  var defer = libQ.defer();
+
+  var track = self._trackFromCmd(cmd);
+  var trackId = self._trackIdFromUri(track && track.uri);
+  if (track && track.uri && track.uri.indexOf('zvuk/radio/') === 0) {
+    // v0.0.26: радио — свой путь воспроизведения
+    return self._playRadio(track, defer);
+  }
+  if (!trackId) {
+    self.logger.error('ZVUK: clearAddPlayTrack: не могу определить трек (cmd: ' +
+      (typeof cmd === 'object' ? JSON.stringify(cmd).slice(0, 200) : cmd) + ')');
+    self.commandRouter.pushToastMessage('error', 'Звук', 'Не удалось определить трек в очереди');
+    defer.reject(new Error('ZVUK: не могу определить трек в очереди'));
+    return defer.promise;
+  }
+
+  var mpd = self.mpdPlugin || self.commandRouter.pluginManager.getPlugin('music_service', 'mpd');
+  if (!mpd || typeof mpd.sendMpdCommand !== 'function') {
+    defer.reject(new Error('ZVUK: mpd plugin недоступен, нечем играть поток'));
+    return defer.promise;
+  }
+
+  self.getStreamUrl(trackId)
+    .then(function (url) {
+      // v0.0.35: главы книг идут через локальный мост ffmpeg без ID3-тегов —
+      // битые теги CP1251 физически не доходят до MPD, перетирать нечем
+      if (self._bookChapters[String(trackId)]) {
+        return self.radio.startCleanBridge(url)
+          .then(function (burl) {
+            // v0.0.39: броня — если старый radio.js резолвит объектом, строим строку сами
+            if (burl && typeof burl === 'object' && burl.port) {
+              burl = 'http://127.0.0.1:' + burl.port + '/zvuk-book';
+            }
+            self.logger.info('ZVUK: глава книги — мост без ID3 на ' + burl);
+            self._bookBridgeActive = true;
+            return burl;
+          })
+          .fail(function (e) {
+            self.logger.warn('ZVUK: мост книги не поднялся (' + e + ') — играем прямую ссылку, догляд подстрахует');
+            self._bookBridgeActive = false;
+            return url;
+          });
+      }
+      self._bookBridgeActive = false;
+      return url;
+    })
+    .then(function (playUrl) {
+      self.logger.info('ZVUK: playing track ' + trackId + ' (' + playUrl.split('?')[0].split('/').slice(-1)[0] + ')');
+      // v0.0.26: играется обычный трек — ffmpeg-мосты радио не нужны
+      self._radioNow = null;
+      self._radioStreamUrl = null;
+      try { self.radio.stopAllBridges(); } catch (e) {}
+      if (!self._bookBridgeActive) { try { self.radio.stopBookBridge(); } catch (e) {} } // v0.0.36: мост главы не трогаем, прежний — гасим
+      self._rememberMeta(track);
+      // v0.0.34/0.0.35: играемая ссылка (мост для глав или прямая) → трек
+      self._streamToTrack[playUrl] = trackId;
+      self._lastLaunchedTrackId = trackId;
+      self._lastLaunchedAt = Date.now();
+      // v0.0.32: запоминаем играемый трек — для плановых ретагов
+      self._retagInfo = { trackId: trackId, title: track.title, artist: track.artist, album: track.album, uri: playUrl };
+
+      return mpd.sendMpdCommand('stop', [])
+        .then(function () { return mpd.sendMpdCommand('clear', []); })
+        .then(function () { return mpd.sendMpdCommand('addid "' + playUrl + '"', []); })
+        .then(function (resp) {
+          // mpd отвечает { Id: N } (Volumio-обёртка); у исходного ответа — songid в data
+          var songid = (resp && resp.Id !== undefined) ? resp.Id :
+                       (resp && resp.data && resp.data.songid);
+          if (songid === undefined) {
+            self.logger.warn('ZVUK: addid без Id в ответе: ' +
+              JSON.stringify(resp).slice(0, 200) + ' — играем без тегов');
+            return libQ.resolve();
+          }
+          if (self._retagInfo) { self._retagInfo.songid = songid; }
+          var cmds = [];
+          if (track.title) { cmds.push({ command: 'addtagid', parameters: [songid, 'title', track.title] }); }
+          if (track.artist) { cmds.push({ command: 'addtagid', parameters: [songid, 'artist', track.artist] }); }
+          if (track.album) { cmds.push({ command: 'addtagid', parameters: [songid, 'album', track.album] }); }
+          if (cmds.length) { return mpd.sendMpdCommandArray(cmds); }
+          return libQ.resolve();
+        })
+        .then(function () {
+          self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
+          return mpd.sendMpdCommand('play', []);
+        })
+        .then(function () {
+          // v0.0.55: seek закладки — сразу после play в командной цепочке MPD:
+          // MPD выполняет команды по очереди, «ловить момент» не нужно
+          var pid = self._pendingBookSeek;
+          self._pendingBookSeek = null;
+          if (pid && String(pid.chapterId) === String(trackId)) {
+            var sid0 = self._retagInfo && self._retagInfo.songid;
+            if (sid0 !== undefined) {
+              return mpd.sendMpdCommand('seekid ' + sid0 + ' ' + Math.floor(pid.seek), [])
+                .then(function () {
+                  self.logger.info('ZVUK: resume книги — seek на ' + Math.floor(pid.seek) + ' с (сохранено ' + pid.saved + ', откат ' + pid.rollback + ' с)');
+                })
+                .fail(function (e) { self.logger.warn('ZVUK: resume seek не прошёл (' + e + ') — глава играет с начала'); });
+            } else {
+              self.logger.warn('ZVUK: resume книги — songid неизвестен, играем главу с начала');
+            }
+          }
+          return libQ.resolve();
+        })
+        .then(function () { self._scheduleRetags(); defer.resolve({}); })
+        .fail(function (e) { defer.reject(e); });
+    })
+    .fail(function (e) {
+      self.logger.error('ZVUK: clearAddPlayTrack failed: ' + e);
+      self.commandRouter.pushToastMessage('error', 'Звук', 'Не удалось получить ссылку на поток');
+      defer.reject(e);
+    });
+
+  return defer.promise;
+};
+
+// v0.0.26: воспроизведение радиостанции — прямой поток в MPD напрямую,
+// HLS через локальный ffmpeg-мост (MPD сам HLS не поднимает).
+Zvuk.prototype._playRadio = function (track, defer) {
+  var self = this;
+  var rid = track.uri.replace('zvuk/radio/', '');
+
+  self.radio.loadCatalog().then(function (cat) {
+    var st = null;
+    for (var i = 0; i < cat.length; i++) {
+      if (String(cat[i].id) === String(rid)) { st = cat[i]; break; }
+    }
+    if (!st) { throw new Error('радиостанция не найдена'); }
+    return self.radio.resolveStream(st).then(function (url) {
+      var nm = st.name || 'Радио';
+      var dash = nm.indexOf(' - ');
+      var title = dash > 0 ? nm.slice(0, dash) : nm;
+      var artist = dash > 0 ? nm.slice(dash + 3) : 'Радио';
+      var art = st.image && st.image.src ? st.image.src : undefined;
+
+      self._radioNow = { title: title, artist: artist, albumart: art, uri: track.uri };
+      self._radioStreamUrl = url;
+      self._streamToTrack[url] = track.uri;
+      self.logger.info('ZVUK-RADIO: играем «' + title + '» через ' + url);
+
+      var mpd = self.mpdPlugin || self.commandRouter.pluginManager.getPlugin('music_service', 'mpd');
+      if (!mpd || typeof mpd.sendMpdCommand !== 'function') {
+        throw new Error('mpd plugin недоступен');
+      }
+      return mpd.sendMpdCommand('stop', [])
+        .then(function () { return mpd.sendMpdCommand('clear', []); })
+        .then(function () { return mpd.sendMpdCommand('addid "' + url + '"', []); })
+        .then(function (resp) {
+          var songid = (resp && resp.Id !== undefined) ? resp.Id :
+                       (resp && resp.data && resp.data.songid);
+          if (songid === undefined) { return libQ.resolve(); }
+          return mpd.sendMpdCommandArray([
+            { command: 'addtagid', parameters: [songid, 'title', title] },
+            { command: 'addtagid', parameters: [songid, 'artist', artist] }
+          ]);
+        })
+        .then(function () {
+          self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
+          return mpd.sendMpdCommand('play', []);
+        });
+    });
+  })
+  .then(function () { defer.resolve({}); })
+  .fail(function (e) {
+    self.logger.error('ZVUK-RADIO: play failed: ' + e);
+    self.commandRouter.pushToastMessage('error', 'Звук', 'Не удалось запустить радио: ' + e.message);
+    defer.reject(e);
+  });
+};
+
+// ---------- Управление воспроизведением ----------
+// Тонкие обёртки над mpd-контроллером, как в эталоне Яндекс.Музыки:
+// сначала consume-режим, затем команда mpd.
+
+Zvuk.prototype.pause = function () {
+  var self = this;
+  try { self._saveBookMarkNow(); } catch (e) {} // v0.0.55
+  self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
+  return self.mpdPlugin.pause();
+};
+
+Zvuk.prototype.resume = function () {
+  var self = this;
+  self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
+  return self.mpdPlugin.resume();
+};
+
+Zvuk.prototype.stop = function () {
+  var self = this;
+  try { self._saveBookMarkNow(); } catch (e) {} // v0.0.55
+  self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
+  return self.mpdPlugin.stop();
+};
+
+Zvuk.prototype.next = function () {
+  var self = this;
+  try { self._saveBookMarkNow(); } catch (e) {} // v0.0.55
+  self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
+  return self.mpdPlugin.next();
+};
+
+Zvuk.prototype.previous = function () {
+  var self = this;
+  try { self._saveBookMarkNow(); } catch (e) {} // v0.0.55
+  self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
+  return self.mpdPlugin.previous();
+};
+
+Zvuk.prototype.seek = function (timepos) {
+  var self = this;
+  self.commandRouter.stateMachine.setConsumeUpdateService('mpd');
+  return self.mpdPlugin.seek(timepos);
+};
+
+// ---------- v0.0.56: строки запуска книги ----------
+
+// Общий resume: очередь начинается с главы-закладки, дальше по порядку;
+// протухшая закладка (главы нет в реестре) удаляется
+Zvuk.prototype._applyBookResume = function (items, bookId) {
+  var self = this;
+  var mark = self._bookMarks[String(bookId)];
+  if (!mark) { return false; }
+  var idx = -1;
+  for (var i = 0; i < items.length; i++) {
+    var iid = self._trackIdFromUri(items[i] && items[i].uri);
+    if (String(iid) === String(mark.chapterId)) { idx = i; break; }
+  }
+  if (idx < 0) {
+    delete self._bookMarks[String(bookId)];
+    self._saveBookMarks();
+    self.logger.info('ZVUK: протухшая закладка книги ' + bookId + ' удалена (главы нет в реестре)');
+    return false;
+  }
+  var chapterItem = items[idx];
+  var rollback = Math.floor(Math.random() * 16);
+  var seekPos = Math.max(0, Math.floor(mark.seek) - rollback);
+  self._pendingBookSeek = { chapterId: String(mark.chapterId), seek: seekPos, saved: Math.floor(mark.seek), rollback: rollback };
+  items.splice(idx, 1);
+  items.unshift(chapterItem);
+  self.logger.info('ZVUK: resume книги — очередь начинается с главы-закладки («' + (chapterItem.title || '') + '») — seek на ' + seekPos + ' с (сохранено ' + Math.floor(mark.seek) + ', откат ' + rollback + ' с)');
+  return true;
+};
+
+// Строка запуска для шапки списка глав (browse): только дисплей, очередь не трогает.
+// Uri — книги (resume|start), при тапе плагин сам построит очередь и seek.
+// Псевдо-строки в кэш меты не попадают: _trackIdFromUri не распознаёт zvuk/book/ uri
+Zvuk.prototype._buildBookStartRow = function (items, bookId, bookTitle) {
+  var self = this;
+  var mark = self._bookMarks[String(bookId)];
+  var cover = (items[0] && items[0].albumart) ? items[0].albumart : undefined;
+  if (mark) {
+    var ago = self._timeSince(mark.updatedAt);
+    var chap = mark.chapterTitle ? String(mark.chapterTitle) : 'глава';
+    return {
+      service: 'zvuk', type: 'song',
+      title: BOOK_RESUME_TITLE,
+      subtitle: ago + ' · ' + chap,
+      albumart: cover,
+      uri: 'zvuk/book/' + bookId + '/resume?t=' + Date.now()
+    };
+  }
+  return {
+    service: 'zvuk', type: 'song',
+    title: BOOK_START_TITLE,
+    subtitle: 'с первой главы' + (bookTitle ? ' · ' + bookTitle : ''),
+    albumart: cover,
+    uri: 'zvuk/book/' + bookId + '/start?t=' + Date.now()
+  };
+};
+
+// «N мин назад» из отметки времени закладки
+Zvuk.prototype._timeSince = function (ts) {
+  if (!ts) { return 'недавно'; }
+  var sec = Math.floor((Date.now() - Number(ts)) / 1000);
+  if (sec < 0) { sec = 0; }
+  if (sec < 60) { return 'только что'; }
+  var min = Math.floor(sec / 60);
+  if (min < 60) { return min + ' мин назад'; }
+  var hr = Math.floor(min / 60);
+  if (hr < 24) { return hr + ' ч назад'; }
+  var day = Math.floor(hr / 24);
+  return day + ' дн назад';
+};
+
+// ---------- v0.0.55: закладки книг — автосейв и resume ----------
+
+// ---------- v0.0.58: безопасная загрузка и атомарная запись (общие) ----------
+
+// Безопасное чтение JSON: битый файл изолируется в .corrupt, плагин продолжает работу
+Zvuk.prototype._loadJsonSafe = function (filePath, label) {
+  var self = this;
+  try {
+    if (!fs.existsSync(filePath)) { return null; }
+    var parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return (parsed && typeof parsed === 'object') ? parsed : null;
+  } catch (e) {
+    try {
+      var corrupt = filePath + '.corrupt';
+      if (fs.existsSync(corrupt)) { try { fs.unlinkSync(corrupt); } catch (e2) {} }
+      fs.renameSync(filePath, corrupt);
+      self.logger.error('ZVUK: ' + label + ': файл повреждён (' + e + ') — отложен в ' + corrupt);
+    } catch (e3) {
+      self.logger.error('ZVUK: ' + label + ': файл повреждён и не отложен: ' + e3);
+    }
+    return null;
+  }
+};
+
+// Атомарная запись любого файла (tmp + rename): обрыв питания не оставит битого файла
+Zvuk.prototype._atomicWrite = function (filePath, dataStr) {
+  var self = this;
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    var tmp = filePath + '.tmp';
+    fs.writeFileSync(tmp, dataStr);
+    fs.renameSync(tmp, filePath);
+  } catch (e) {
+    self.logger.error('ZVUK: атомарная запись ' + filePath + ' не удалась: ' + e);
+  }
+};
+
+// Атомарная запись закладок на диск (tmp + rename): выключение питания не оставит битого файла
+Zvuk.prototype._saveBookMarks = function () {
+  var self = this;
+  try {
+    fs.mkdirSync(path.dirname(self._bookMarksPath), { recursive: true });
+    var tmp = self._bookMarksPath + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(self._bookMarks));
+    fs.renameSync(tmp, self._bookMarksPath);
+  } catch (e) { self.logger.error('ZVUK: сохранение закладок не удалось: ' + e); }
+};
+
+// Мгновенное сохранение текущего места (пауза/стоп/next/previous/onStop)
+Zvuk.prototype._saveBookMarkNow = function () {
+  var self = this;
+  try {
+    self._saveBookMarkFromState(self.commandRouter.stateMachine.getState());
+  } catch (e) {}
+};
+
+// Нормализация позиции: Volumio отдаёт seek в миллисекундах (подтверждено логами),
+// но сверяем с длительностью главы — если «сырое» значение превышает длительность, это мс
+Zvuk.prototype._normalizeSeek = function (raw, duration) {
+  var r = Number(raw);
+  if (!isFinite(r) || r < 0) { return 0; }
+  var dur = Number(duration);
+  if (isFinite(dur) && dur > 0 && r > dur) { r = Math.round(r / 1000); }
+  if (isFinite(dur) && dur > 0 && r > dur) { r = dur; }
+  return Math.floor(r);
+};
+
+// Из состояния Volumio: играет ли глава книги, её id, позиция и длительность
+Zvuk.prototype._bookPlayingFromState = function (state) {
+  var self = this;
+  if (!state || state.status !== 'play') { return null; }
+  var uri = state.uri || '';
+  var tid = self._trackIdFromUri(uri);
+  // v0.0.58: в состоянии плеера глава приходит как мост (http://127.0.0.1:PORT/zvuk-book) —
+  // резолвим по карте потоков, иначе автосейв закладок никогда не срабатывает
+  if (!tid && typeof uri === 'string' && uri.indexOf('http') === 0) {
+    tid = self._streamToTrack[uri] || null;
+    if (!tid) {
+      var baseU = uri.split('?')[0];
+      for (var sk in self._streamToTrack) {
+        if (sk === uri) { continue; }
+        if (sk.split('?')[0] === baseU) { tid = self._streamToTrack[sk]; break; }
+      }
+    }
+  }
+  if (!tid || !self._bookChapters[String(tid)]) { return null; }
+  return { chapterId: String(tid), seek: self._normalizeSeek(state.seek, state.duration), duration: Number(state.duration) || 0 };
+};
+
+// Запись закладки из состояния (тики автосейва и мгновенные сохранения)
+Zvuk.prototype._saveBookMarkFromState = function (state) {
+  var self = this;
+  try {
+    var info = self._bookPlayingFromState(state);
+    if (!info) { return; }
+    // у самого конца главы не пишем — иначе книга «допроигрывается» сама
+    if (info.duration > 0 && info.seek > info.duration - 10) { return; }
+    var meta = (self._bookMeta && self._bookMeta[info.chapterId]) || {};
+    var bookId = meta.bookId;
+    if (!bookId) {
+      // для глав из старого реестра bookId подтянется при первом открытии книги
+      self.logger.info('ZVUK: закладка отложена — у главы нет bookId (откройте книгу, он подтянется)');
+      return;
+    }
+    var prev = self._bookMarks[bookId];
+    if (prev && String(prev.chapterId) === info.chapterId && Math.abs((prev.seek || 0) - info.seek) < 2) { return; } // без сдвига — диск не трогаем
+    var bookTitle = meta.album || (prev && prev.bookTitle) || '';
+    var chTitle = state.title || (prev && String(prev.chapterId) === info.chapterId && prev.chapterTitle) || '';
+    self._bookMarks[bookId] = {
+      chapterId: info.chapterId,
+      seek: info.seek,
+      bookTitle: bookTitle,
+      chapterTitle: chTitle,
+      updatedAt: Date.now()
+    };
+    self._saveBookMarks();
+    self.logger.info('ZVUK: закладка — ' + info.seek + ' с (длительность ' + info.duration + ' с, raw ' + (state.seek !== undefined ? state.seek : '?') + ')');
+  } catch (e) { self.logger.error('ZVUK: закладка не записана: ' + e); }
+};
+
+// Тик автосейва: раз в 10 с, пишет только при сдвиге позиции
+Zvuk.prototype._bookMarksTick = function () {
+  var self = this;
+  try {
+    self._saveBookMarkFromState(self.commandRouter.stateMachine.getState());
+  } catch (e) {}
+};
+
+// Чистка: сверяем закладки с сердечками (тем же запросом, что наполняет папку «Книги»).
+// Пустой или не полученный список — чистка откладывается, ничего не сносим
+Zvuk.prototype._cleanupBookMarks = function () {
+  var self = this;
+  self._getCollectionBooks()
+    .then(function (list) {
+      if (!Array.isArray(list) || !list.length) {
+        self.logger.info('ZVUK: чистка закладок отложена — список сердечек пуст или не получен');
+        return;
+      }
+      var alive = {};
+      list.forEach(function (b) { if (b && b.id !== undefined) { alive[String(b.id)] = true; } });
+      var before = Object.keys(self._bookMarks).length;
+      var removed = 0;
+      Object.keys(self._bookMarks).forEach(function (k) {
+        if (!alive[k]) { delete self._bookMarks[k]; removed++; }
+      });
+      // лимит 500: старейшие вытесняются по времени обновления
+      var keys = Object.keys(self._bookMarks);
+      if (keys.length > 500) {
+        keys.sort(function (a, b) { return (self._bookMarks[a].updatedAt || 0) - (self._bookMarks[b].updatedAt || 0); });
+        while (keys.length > 500) { delete self._bookMarks[keys.shift()]; removed++; }
+      }
+      if (removed) { self._saveBookMarks(); }
+      self.logger.info('ZVUK: чистка закладок — ' + before + ' → ' + Object.keys(self._bookMarks).length);
+    })
+    .fail(function (e) {
+      self.logger.info('ZVUK: чистка закладок отложена — список сердечек не получен: ' + e);
+    });
+};
+
+// ---------- v0.0.32: фильтр состояния + ретаги + догляд тегов ----------
+// MPD после старта трека перечитывает теги из потока (у глав Звука они в CP1251)
+// и затирает вшитые addtagid — в том числе при переходах по трекам внутри очереди.
+// Защита тремя независимыми слоями:
+// 1) фильтр состояния на всех путях проталкивания — UI не увидит битое;
+// 2) плановые ретаги после старта (0.6 / 1.5 / 3 с);
+// 3) догляд тегов раз в 2 с: сверяет currentsong с кэшем и вшивает обратно,
+//    трек опознаётся по потоковой ссылке (не зависит от пути запуска).
+
+Zvuk.prototype._fixState = function (state, layer) {
+  var self = this;
+  try {
+    if (!state || typeof state !== 'object') { return state; }
+    var uri = state.uri || '';
+
+    // Радио: станция вместо сырой ссылки моста/потока
+    if (self._radioNow && self._radioStreamUrl && uri === self._radioStreamUrl) {
+      state.name = self._radioNow.title;
+      state.artist = self._radioNow.artist;
+      if (self._radioNow.albumart) { state.albumart = self._radioNow.albumart; }
+      return state;
+    }
+
+    // Трек Звука: метаданные из кэша плагина — перекрывают и кракозябры,
+    // и «Various Artists» из тегов рипа
+    var tid = self._trackIdFromUri(uri) ||
+      (uri.indexOf('http') === 0 ? (self._streamToTrack[uri] || null) : null);
+    var meta = tid ? self._metaCache[tid] : null;
+    if (meta) {
+      state.name = meta.title || state.name;
+      state.artist = meta.artist || state.artist;
+      state.album = meta.album || state.album;
+      if (meta.albumart) { state.albumart = meta.albumart; }
+      return state;
+    }
+
+    // Нет кэша: чиним кракозябры на месте
+    var wasName = state.name;
+    state.name = fixMojibake(state.name);
+    state.artist = fixMojibake(state.artist);
+    state.album = fixMojibake(state.album);
+    if (self._looksMojibake(wasName)) {
+      self.logger.warn('ZVUK: кракозябры в состоянии (слой ' + layer + ')');
+      self._onMojibakeSeen();
+    }
+    return state;
+  } catch (e) { return state; }
+};
+
+Zvuk.prototype._fixQueueItems = function (queue) {
+  var self = this;
+  try {
+    if (!Array.isArray(queue)) { return queue; }
+    queue.forEach(function (item) {
+      if (!item) { return; }
+      var tid = self._trackIdFromUri(item.uri) ||
+        (item.uri && item.uri.indexOf('http') === 0 ? self._streamToTrack[item.uri] : null);
+      var meta = tid ? self._metaCache[tid] : null;
+      if (meta) {
+        if (meta.title) { item.name = meta.title; }
+        if (meta.artist) { item.artist = meta.artist; }
+        if (meta.album) { item.album = meta.album; }
+        if (meta.albumart) { item.albumart = meta.albumart; }
+      } else {
+        item.name = fixMojibake(item.name);
+        item.artist = fixMojibake(item.artist);
+        item.album = fixMojibake(item.album);
+      }
+    });
+  } catch (e) {}
+  return queue;
+};
+
+Zvuk.prototype._installStateFilter = function () {
+  var self = this;
+  var cr = self.commandRouter;
+  var sm = cr && cr.stateMachine;
+
+  function wrap(obj, method, layer) {
+    if (!obj || typeof obj[method] !== 'function') { return; }
+    var orig = obj[method].bind(obj);
+    obj[method] = function () {
+      var args = Array.prototype.slice.call(arguments);
+      if (args.length && args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])) {
+        args[0] = self._fixState(args[0], layer);
+      }
+      return orig.apply(null, args);
+    };
+  }
+
+  // Вход от MPD — главный путь затирания тегов
+  wrap(cr, 'servicePushState', 'servicePushState');
+  wrap(sm, 'syncState', 'syncState');
+  wrap(sm, 'getState', 'getState');
+  wrap(sm, 'pushState', 'pushState');
+  wrap(cr, 'pushState', 'pushState');
+  if (typeof cr.volumioPushState === 'function') {
+    wrap(cr, 'volumioPushState', 'volumioPushState');
+  }
+  if (typeof cr.pushStateMultiDevice === 'function') {
+    wrap(cr, 'pushStateMultiDevice', 'pushStateMultiDevice');
+  }
+  // Очередь в UI
+  if (sm && typeof sm.getQueue === 'function') {
+    var origGQ = sm.getQueue.bind(sm);
+    sm.getQueue = function () {
+      var res = origGQ();
+      if (res && typeof res.then === 'function') {
+        return res.then(function (q) { return self._fixQueueItems(q); });
+      }
+      return self._fixQueueItems(res);
+    };
+  }
+  self.logger.info('ZVUK: фильтр состояния установлен (v0.0.40)');
+};
+
+Zvuk.prototype._scheduleRetags = function () {
+  var self = this;
+  self._retagTimers.forEach(function (t) { clearTimeout(t); });
+  self._retagTimers = [];
+  // v0.0.34: залп продлён до 30 с — позднее затирание MPD больше не вне зоны
+  [600, 1500, 3000, 5000, 8000, 12000, 18000, 24000, 30000].forEach(function (ms) {
+    self._retagTimers.push(setTimeout(function () {
+      try { self._retagCurrent('план ' + ms + ' мс'); } catch (e) {
+        self.logger.warn('ZVUK: плановый ретаг: исключение погашено: ' + e);
+      }
+    }, ms));
+  });
+};
+
+Zvuk.prototype._retagCurrent = function (reason) {
+  var self = this;
+  var info = self._retagInfo;
+  if (!info || info.songid === undefined) { return libQ.resolve(); }
+  return self._retagSongid(info.songid, info, reason);
+};
+
+Zvuk.prototype._retagSongid = function (songid, meta, reason) {
+  var self = this;
+  var mpd = self.mpdPlugin;
+  if (!mpd || typeof mpd.sendMpdCommandArray !== 'function') { return libQ.resolve(); }
+  var cmds = [];
+  if (meta.title) { cmds.push({ command: 'addtagid', parameters: [songid, 'title', meta.title] }); }
+  if (meta.artist) { cmds.push({ command: 'addtagid', parameters: [songid, 'artist', meta.artist] }); }
+  if (meta.album) { cmds.push({ command: 'addtagid', parameters: [songid, 'album', meta.album] }); }
+  if (!cmds.length) { return libQ.resolve(); }
+  self.logger.info('ZVUK: ретаг трека (songid=' + songid + ', причина: ' + reason + ')');
+  var req;
+  try {
+    req = mpd.sendMpdCommandArray(cmds);
+  } catch (e) {
+    self.logger.warn('ZVUK: ретаг: MPD не готов (' + e + ') — пропускаем');
+    return libQ.resolve();
+  }
+  if (!req || typeof req.then !== 'function') {
+    self.logger.warn('ZVUK: ретаг: MPD не вернул промис — пропускаем');
+    return libQ.resolve();
+  }
+  return req
+    .then(function () { return self._fixQueue(songid, meta); })
+    .then(function () { return self._pushFixedState(); })
+    .fail(function (e) { self.logger.error('ZVUK: ретаг не удался: ' + e); });
+};
+
+Zvuk.prototype._fixQueue = function (songid, meta) {
+  var self = this;
+  try {
+    var sm = self.commandRouter && self.commandRouter.stateMachine;
+    var q = sm && sm.state && sm.state.queue;
+    if (Array.isArray(q)) {
+      q.forEach(function (item) {
+        if (!item) { return; }
+        var tid = self._trackIdFromUri(item.uri) ||
+          (item.uri && item.uri.indexOf('http') === 0 ? self._streamToTrack[item.uri] : null);
+        if (tid && self._metaCache[tid]) {
+          var m = self._metaCache[tid];
+          if (m.title) { item.name = m.title; }
+          if (m.artist) { item.artist = m.artist; }
+          if (m.album) { item.album = m.album; }
+          if (m.albumart) { item.albumart = m.albumart; }
+        }
+      });
+    }
+  } catch (e) {}
+  return libQ.resolve();
+};
+
+Zvuk.prototype._pushFixedState = function () {
+  var self = this;
+  try {
+    var state = self.commandRouter.stateMachine.getState();
+    self._fixState(state, 'pushFixedState');
+    self.commandRouter.volumioPushState(state);
+  } catch (e) {}
+  return libQ.resolve();
+};
+
+Zvuk.prototype._onMojibakeSeen = function () {
+  var self = this;
+  var now = Date.now();
+  if (now - (self._lastRetagAt || 0) < 4000) { return; }
+  self._lastRetagAt = now;
+  self._watchTags();
+};
+
+Zvuk.prototype._installTagWatcher = function () {
+  var self = this;
+  if (self._tagWatchTimer) { clearInterval(self._tagWatchTimer); }
+  // v0.0.33: первый тик через 15 с (MPD уже заведён), дальше каждые 2 с;
+  // весь тик под try/catch — таймер не может уронить процесс
+  self._tagWatchTimer = setInterval(function () {
+    try { self._watchTags(); } catch (e) {
+      self.logger.warn('ZVUK: догляд: исключение погашено: ' + e);
+    }
+  }, 2000);
+  try {
+    setTimeout(function () {
+      try { self._watchTags(); } catch (e) {
+        self.logger.warn('ZVUK: догляд: исключение в первом тике: ' + e);
+      }
+    }, 15000);
+  } catch (e) {}
+  self.logger.info('ZVUK: догляд тегов включён (интервал 2 с, первый тик через 15 с)');
+};
+
+// v0.0.33: неготовый MPD — не падаем, а тихо ждём (не чаще раза в минуту)
+Zvuk.prototype._logWatchNotReady = function (why) {
+  var self = this;
+  var now = Date.now();
+  if (now - (self._lastWatchNoticeAt || 0) < 60000) { return; }
+  self._lastWatchNoticeAt = now;
+  self.logger.warn('ZVUK: догляд: ' + why + ' — тик пропущен');
+};
+
+// v0.0.34: опознание трека по ссылке с резервами:
+// 1) точное совпадение в карте; 2) совпадение без query-параметров;
+// 3) последний запущенный плагином трек (свежесть 120 с)
+Zvuk.prototype._tidFromStreamUri = function (uri) {
+  var self = this;
+  if (!uri || typeof uri !== 'string') { return null; }
+  if (self._streamToTrack[uri]) { return self._streamToTrack[uri]; }
+  var base = uri.split('?')[0];
+  for (var k in self._streamToTrack) {
+    if (k === uri) { continue; }
+    if (k.split('?')[0] === base) { return self._streamToTrack[k]; }
+  }
+  var now = Date.now();
+  if (self._lastLaunchedTrackId && (now - (self._lastLaunchedAt || 0) < 120000)) {
+    return self._lastLaunchedTrackId;
+  }
+  return null;
+};
+
+Zvuk.prototype._extractMpdSong = function (resp) {
+  try {
+    var d = (resp && resp.data !== undefined) ? resp.data : resp;
+    if (d && typeof d === 'object' && !Array.isArray(d) && (d.file || d.Id !== undefined)) {
+      return { file: d.file, Id: d.Id, Title: d.Title, Artist: d.Artist, Album: d.Album };
+    }
+    if (typeof d !== 'string') { return null; }
+    var out = {};
+    d.split('\n').forEach(function (line) {
+      var i = line.indexOf(':');
+      if (i > 0) { out[line.slice(0, i).trim()] = line.slice(i + 1).trim(); }
+    });
+    return (out.file || out.Id) ? out : null;
+  } catch (e) { return null; }
+};
+
+Zvuk.prototype._watchTags = function () {
+  var self = this;
+  if (self._watchBusy) { return; }
+  self._watchBusy = true;
+  var mpd = self.mpdPlugin;
+  if (!mpd || typeof mpd.sendMpdCommand !== 'function') {
+    self._watchBusy = false; return;
+  }
+  // v0.0.33: MPD-плагин в момент тика может не иметь соединения — тогда метод
+  // возвращает undefined. Проверяем промис перед .then: без брони это падение.
+  var req;
+  try {
+    req = mpd.sendMpdCommand('currentsong', []);
+  } catch (e) {
+    self._watchBusy = false;
+    self._logWatchNotReady('исключение: ' + e);
+    return;
+  }
+  if (!req || typeof req.then !== 'function') {
+    self._watchBusy = false;
+    self._logWatchNotReady('MPD ещё не готов');
+    return;
+  }
+  req.then(function (resp) {
+      self._watchBusy = false;
+      var cur = self._extractMpdSong(resp);
+      if (!cur || !cur.file || cur.file === self._radioStreamUrl) { return; }
+      // v0.0.34: опознание с резервами — точное совпадение, без query, последний трек
+      var tid = self._tidFromStreamUri(cur.file);
+      var meta = tid ? self._metaCache[tid] : null;
+      if (!meta || !meta.title) { return; }
+      // v0.0.34: вшиваем при любом расхождении с эталоном — U+FFFD и «Various Artists» не проскакивают
+      var need = !cur.Title || self._looksMojibake(cur.Title) ||
+        (cur.Title && cur.Title !== meta.title && self._looksMojibake(cur.Title)) ||
+        (meta.artist && cur.Artist && cur.Artist !== meta.artist) ||
+        (meta.album && cur.Album && cur.Album !== meta.album);
+      if (!need) { return; }
+      self.logger.info('ZVUK: догляд: MPD затёр теги (songid=' + cur.Id + ') — вшиваем обратно');
+      return self._retagSongid(cur.Id, meta, 'догляд').fail(function () {});
+    })
+    .fail(function (e) {
+      self._watchBusy = false;
+      if (e) { self.logger.error('ZVUK: догляд: ' + e); }
+    })
+    .done(function () {}, function () {});
+};
+// Обогащение состояния: очередь ссылается на service-ссылку или на поток —
+// в обоих случаях показываем настоящие название, исполнителя и обложку.
+Zvuk.prototype.getState = function () {
+  var self = this;
+  var state = self.commandRouter.stateMachine.getState();
+
+  var tid = self._trackIdFromUri(state.uri);
+  if (!tid && state.uri && state.uri.indexOf('http') === 0) {
+    tid = self._streamToTrack[state.uri] || null;
+  }
+
+  var meta = tid ? self._metaCache[tid] : null;
+  if (meta) {
+    state.service = 'zvuk';
+    state.trackType = 'mp3';
+    if (meta.title) { state.name = meta.title; }
+    if (meta.artist) { state.artist = meta.artist; }
+    if (meta.album) { state.album = meta.album; }
+    if (meta.albumart) { state.albumart = meta.albumart; }
+    if (meta.duration) { state.duration = meta.duration; }
+    state.uri = 'zvuk/track/' + tid;
+  }
+
+  // v0.0.26: радио — показываем станцию вместо сырой ссылки моста/потока
+  if (!meta && self._radioNow && state.uri && state.uri === self._radioStreamUrl) {
+    state.service = 'zvuk';
+    state.trackType = 'mp3';
+    state.duration = null;
+    state.name = self._radioNow.title;
+    state.artist = self._radioNow.artist;
+    if (self._radioNow.albumart) { state.albumart = self._radioNow.albumart; }
+    state.uri = self._radioNow.uri;
+  }
+
+  return state;
+};
+
+// ---------- Браузинг ----------
+
+Zvuk.prototype.onLibraryChanged = function () {};
+
+Zvuk.prototype.getBrowseSources = function () {
+  return [{
+    name: 'Звук',
+    albumart: '/albumart?sourceicon=music_service/zvuk/icons/zvuk.png',
+    uri: 'zvuk',
+    plugin_type: 'music_service',
+    plugin_name: 'zvuk',
+    layout: 'grid'
+  }];
+};
+
+Zvuk.prototype.handleBrowseUri = function (uri) {
+  var self = this;
+  var defer = libQ.defer();
+
+  self.logger.info('ZVUK: browse ' + uri);
+
+  if (uri === 'zvuk') {
+    defer.resolve({
+      navigation: {
+        prev: { uri: '' },
+        lists: [
+          {
+            title: 'Звук',
+            availableListViews: ['grid', 'list'],
+            items: [
+              {
+                service: 'zvuk',
+                type: 'item-no-action',
+                title: 'Избранное',
+                icon: 'fa fa-heart',
+                uri: 'zvuk/favorites'
+              },
+              {
+                service: 'zvuk',
+                type: 'item-no-action',
+                title: 'Плейлисты',
+                icon: 'fa fa-list',
+                uri: 'zvuk/playlists'
+              },
+              {
+                service: 'zvuk',
+                type: 'item-no-action',
+                title: 'Исполнители',
+                icon: 'fa fa-user',
+                uri: 'zvuk/artists'
+              },
+              {
+                service: 'zvuk',
+                type: 'item-no-action',
+                title: 'Альбомы',
+                // v0.0.25: fa-music — есть в FA4 Volumio, рисуется тем же серым, что соседи
+                icon: 'fa fa-music',
+                uri: 'zvuk/albums'
+              },
+              {
+                service: 'zvuk',
+                type: 'item-no-action',
+                title: 'Подкасты',
+                icon: 'fa fa-podcast',
+                uri: 'zvuk/podcasts'
+              },
+              {
+                service: 'zvuk',
+                type: 'item-no-action',
+                title: 'Книги',
+                icon: 'fa fa-book',
+                uri: 'zvuk/books'
+              },
+              {
+                service: 'zvuk',
+                type: 'folder',
+                title: 'Радио',
+                icon: 'fa fa-bullhorn',
+                uri: 'zvuk/radio'
+              },
+              {
+                service: 'zvuk',
+                type: 'item-no-action',
+                title: 'Мой поток',
+                icon: 'fa fa-rss',
+                uri: 'zvuk/wave'
+              }
+            ]
+          }
+        ]
+      }
+    });
+  } else if (uri === 'zvuk/favorites') {
+    self._getLikedTracks()
+      .then(function (items) {
+        items.forEach(function (i) { self._rememberMeta(i); });
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Избранное', availableListViews: ['list'], items: items }]
+          }
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: favorites failed: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else if (uri === 'zvuk/playlists') {
+    self._getUserPlaylists()
+      .then(function (items) {
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Плейлисты', availableListViews: ['grid', 'list'], items: items }]
+          }
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: playlists failed: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else if (uri === 'zvuk/wave') {
+    // v0.0.19: синтез-потоки вернулись из «Подборок» в «Мой поток»,
+    // где они жили до 0.0.15; настоящий персональный поток — в работе
+    self._getSynthStreams()
+      .then(function (items) {
+        if (!items.length) {
+          items = [{
+            service: 'zvuk', type: 'item-no-action',
+            title: 'Потоков пока нет', icon: 'fa fa-info-circle', uri: ''
+          }];
+        }
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Мой поток', availableListViews: ['grid', 'list'], items: items }]
+          }
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: wave failed: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else if (uri.indexOf('zvuk/playlist/') === 0) {
+    var plId = uri.replace('zvuk/playlist/', '');
+    self._getPlaylistTracks(plId)
+      .then(function (items) {
+        items.forEach(function (i) { self._rememberMeta(i); });
+        defer.resolve({
+          navigation: {
+            prev: { uri: self._plParents[plId] || 'zvuk/playlists' },
+            lists: [{ title: 'Плейлист', availableListViews: ['list'], items: items }]
+          }
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: playlist ' + plId + ' failed: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: self._plParents[plId] || 'zvuk/playlists' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else if (uri.indexOf('zvuk/synth/') === 0) {
+    var sId = uri.replace('zvuk/synth/', '');
+    self._getSynthTracks(sId)
+      .then(function (items) {
+        items.forEach(function (i) { self._rememberMeta(i); });
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk/wave' },
+            lists: [{ title: 'Поток ' + sId, availableListViews: ['list'], items: items }]
+          }
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: synth ' + sId + ' failed: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk/wave' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else if (uri === 'zvuk/artists') {
+    // v0.0.20: подписки на артистов из коллекции Звука
+    self._getCollectionArtists()
+      .then(function (list) {
+        var items = list
+          .filter(function (a) { return a && a.id !== undefined && a.title; })
+          .map(function (a) {
+            var art = cover(a);
+            return {
+              service: 'zvuk',
+              type: 'folder',
+              title: a.title,
+              albumart: art,
+              icon: art ? undefined : 'fa fa-user',
+              uri: 'zvuk/artist/' + a.id
+            };
+          });
+        if (!items.length) {
+          items = [{
+            service: 'zvuk', type: 'item-no-action',
+            title: 'Подписок пока нет',
+            subtitle: 'Нажмите «Подписаться» на странице артиста в приложении Звука — он появится здесь',
+            icon: 'fa fa-user-o', uri: ''
+          }];
+        }
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Исполнители', availableListViews: ['grid', 'list'], items: items }]
+          }
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: artists failed: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else if (uri.indexOf('zvuk/artist/') === 0) {
+    // v0.0.20: релизы артиста; prev ведёт на список «Исполнители»
+    var artId = uri.replace('zvuk/artist/', '');
+    self._getArtistReleases(artId)
+      .then(function (a) {
+        var items = (a.releases || [])
+          .filter(function (r) { return r && r.id !== undefined; })
+          .map(function (r) {
+            // запоминаем родителя для честной кнопки «назад» у релиза
+            self._releaseParents[String(r.id)] = String(artId);
+            var art = cover(r);
+            return {
+              service: 'zvuk',
+              type: 'folder',
+              title: r.title || 'Релиз ' + r.id,
+              albumart: art,
+              icon: art ? undefined : 'fa fa-music',
+              uri: 'zvuk/release/' + r.id
+            };
+          });
+        if (!items.length) {
+          items = [{
+            service: 'zvuk', type: 'item-no-action',
+            title: 'Релизов пока нет', icon: 'fa fa-info-circle', uri: ''
+          }];
+        }
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk/artists' },
+            lists: [{ title: a.title || 'Артист', availableListViews: ['grid', 'list'], items: items }]
+          }
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: artist ' + artId + ' failed: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk/artists' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else if (uri.indexOf('zvuk/release/') === 0) {
+    // v0.0.20: треки релиза через пакетный _getTracksMeta — с обложками и метаданными
+    var relId = uri.replace('zvuk/release/', '');
+    self._getReleaseTracks(relId)
+      .then(function (res) {
+        return self._getTracksMeta(res.trackIds).then(function (items) {
+          items.forEach(function (i) { self._rememberMeta(i); });
+          defer.resolve({
+            navigation: {
+              prev: { uri: self._releaseParents[String(relId)] || 'zvuk/artists' },
+              lists: [{ title: res.release.title || 'Релиз', availableListViews: ['list'], items: items }]
+            }
+          });
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: release ' + relId + ' failed: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: self._releaseParents[String(relId)] || 'zvuk/artists' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else if (uri === 'zvuk/albums') {
+    // v0.0.22: альбомы из коллекции; релиз запоминает своего родителя,
+    // чтобы «назад» с треков вёл в «Альбомы», а не к чужому артисту
+    self._getCollectionReleases()
+      .then(function (list) {
+        var items = list
+          .filter(function (r) { return r && r.id !== undefined; })
+          .map(function (r) {
+            self._releaseParents[String(r.id)] = 'zvuk/albums';
+            var art = cover(r);
+            return {
+              service: 'zvuk',
+              type: 'folder',
+              title: r.title || 'Релиз ' + r.id,
+              albumart: art,
+              icon: art ? undefined : 'fa fa-music',
+              uri: 'zvuk/release/' + r.id
+            };
+          });
+        if (!items.length) {
+          items = [{
+            service: 'zvuk', type: 'item-no-action',
+            title: 'Альбомов пока нет',
+            subtitle: 'Добавьте альбом в коллекцию на сайте Звука — он появится здесь',
+            icon: 'fa fa-info-circle', uri: ''
+          }];
+        }
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Альбомы', availableListViews: ['grid', 'list'], items: items }]
+          }
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: albums failed: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else if (uri === 'zvuk/podcasts') {
+    // v0.0.22: подписки на подкасты из коллекции Звука
+    self._getCollectionPodcasts()
+      .then(function (list) {
+        var items = list
+          .filter(function (p) { return p && p.id !== undefined && p.title; })
+          .map(function (p) {
+            var art = cover(p);
+            return {
+              service: 'zvuk',
+              type: 'folder',
+              title: p.title,
+              albumart: art,
+              icon: art ? undefined : 'fa fa-podcast',
+              uri: 'zvuk/podcast/' + p.id
+            };
+          });
+        if (!items.length) {
+          items = [{
+            service: 'zvuk', type: 'item-no-action',
+            title: 'Подписок пока нет',
+            subtitle: 'Нажмите «Подписаться» на странице подкаста в приложении Звука — он появится здесь',
+            icon: 'fa fa-podcast-o', uri: ''
+          }];
+        }
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Подкасты', availableListViews: ['grid', 'list'], items: items }]
+          }
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: podcasts failed: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else if (uri.indexOf('zvuk/podcast/') === 0) {
+    // v0.0.22: эпизоды подкаста как обычные треки — с обложками и длительностью
+    var podId = uri.replace('zvuk/podcast/', '');
+    self._getPodcastEpisodes(podId)
+      .then(function (res) {
+        return self._getTracksMeta(res.itemIds).then(function (items) {
+          items.forEach(function (i) { self._rememberMeta(i); });
+          defer.resolve({
+            navigation: {
+              prev: { uri: 'zvuk/podcasts' },
+              lists: [{ title: fixMojibake(res.title), availableListViews: ['list'], items: items }]
+            }
+          });
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: podcast ' + podId + ' failed: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk/podcasts' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else if (uri === 'zvuk/books') {
+    // v0.0.24: подписки на книги из коллекции Звука
+    self._getCollectionBooks()
+      .then(function (list) {
+        var items = list
+          .filter(function (b) { return b && b.id !== undefined && b.title; })
+          .map(function (b) {
+            var art = cover(b);
+            return {
+              service: 'zvuk',
+              type: 'folder',
+              title: fixMojibake(b.title),
+              albumart: art,
+              icon: art ? undefined : 'fa fa-book',
+              uri: 'zvuk/book/' + b.id + '?t=' + Date.now()
+            };
+          });
+        if (!items.length) {
+          items = [{
+            service: 'zvuk', type: 'item-no-action',
+            title: 'Книг пока нет',
+            subtitle: 'Добавьте аудиокнигу в коллекцию на сайте Звука — она появится здесь',
+            icon: 'fa fa-book', uri: ''
+          }];
+        }
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Книги', availableListViews: ['grid', 'list'], items: items }]
+          }
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: books failed: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else if (uri.indexOf('zvuk/book/') === 0) {
+    // v0.0.24: главы книги как обычные треки — с названиями и длительностью
+    var bookId = uri.replace('zvuk/book/', '').split('?')[0];
+    self._getBookChapters(bookId)
+      .then(function (res) {
+        return self._getTracksMeta(res.itemIds).then(function (items) {
+          items.sort(chapterCompare); // v0.0.25: главы по порядку
+          items.forEach(function (i) { self._rememberMeta(i); });
+          // v0.0.56: строка запуска с закладки — в шапке списка глав
+          var startRow = self._buildBookStartRow(items, bookId, res.title);
+          if (startRow) { items.unshift(startRow); }
+          defer.resolve({
+            navigation: {
+              prev: { uri: 'zvuk/books' },
+              lists: [{ title: res.title, availableListViews: ['list'], items: items }]
+            }
+          });
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: book ' + bookId + ' failed: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk/books' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else if (uri === 'zvuk/radio') {
+    // v0.0.61: корень радио — две папки с иконками, включён переключатель Список/Решётка
+    defer.resolve({
+      navigation: {
+        prev: { uri: 'zvuk' },
+        lists: [{
+          title: 'Радио',
+          availableListViews: ['grid', 'list'],
+          items: [
+            { service: 'zvuk', type: 'folder', title: 'FM-радио', icon: 'fa fa-broadcast-tower',
+              uri: 'zvuk/radio/group/fm' },
+            { service: 'zvuk', type: 'folder', title: 'Цифровые станции', icon: 'fa fa-satellite-dish',
+              uri: 'zvuk/radio/group/digital' }
+          ]
+        }]
+      }
+    });
+  } else if (uri === 'zvuk/radio/group/fm' || uri === 'zvuk/radio/group/digital') {
+    // v0.0.60: список станций группы
+    var group = uri === 'zvuk/radio/group/fm' ? 'fm' : 'digital';
+    self.radio.getGroup(group)
+      .then(function (cat) {
+        var items = cat.map(function (st) {
+          var nm = st.name || 'Радио';
+          var dash = nm.indexOf(' - ');
+          var title = dash > 0 ? nm.slice(0, dash) : nm;
+          var artist = dash > 0 ? nm.slice(dash + 3) : 'Радио';
+          var art = st.logo || (st.image && st.image.src) || undefined;
+          return {
+            service: 'zvuk',
+            type: 'song',
+            title: title,
+            artist: artist,
+            albumart: art,
+            icon: art ? undefined : 'fa fa-bullhorn',
+            uri: 'zvuk/radio/' + st.id
+          };
+        });
+        if (!items.length) {
+          items = [{
+            service: 'zvuk', type: 'item-no-action',
+            title: 'Станции не загрузились',
+            subtitle: 'Нажмите «Радио» ещё раз через минуту',
+            icon: 'fa fa-bullhorn', uri: ''
+          }];
+        }
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk/radio' },
+            lists: [{ title: group === 'fm' ? 'FM-радио' : 'Цифровые станции', availableListViews: ['grid', 'list'], items: items }]
+          }
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: radio group failed: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk/radio' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else {
+    defer.resolve({ navigation: { prev: { uri: 'zvuk' }, lists: [] } });
+  }
+
+  return defer.promise;
+};
+
+// ---------- Обновления и токен (v0.0.11) ----------
+
+Zvuk.prototype._pushUIConfig = function () {
+  var self = this;
+  var config = self.getUIConfig();
+  config.then(function (conf) {
+    self.commandRouter.broadcastMessage('pushUiConfig', conf);
+  });
+};
+
+Zvuk.prototype.clearToken = function () {
+  var self = this;
+  try {
+    self.config.set('token', '');
+    self.token = null;
+    self.logger.info('ZVUK: token cleared');
+    self.commandRouter.pushToastMessage('success', 'Звук', 'Токен стёрт. Загрузите новый в настройках.');
+    self._pushUIConfig();
+  } catch (e) {
+    self.logger.error('ZVUK: clearToken failed: ' + e);
+  }
+  return libQ.resolve();
+};
+
+Zvuk.prototype._pluginVersion = function () {
+  var self = this;
+  try {
+    var pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
+    return pkg.version || '0.0.0';
+  } catch (e) {
+    self.logger.error('ZVUK: cannot read package.json: ' + e);
+    return '0.0.0';
+  }
+};
+
+Zvuk.prototype._updatesDescription = function () {
+  var self = this;
+  var desc = 'Установлена версия ' + self._pluginVersion() + '.';
+  if (self._lastCheckedVersion) {
+    desc += ' На GitHub: ' + self._lastCheckedVersion + '.';
+  } else {
+    desc += ' Для проверки нажмите «Проверить обновления».';
+  }
+  return desc;
+};
+
+Zvuk.prototype._compareVersions = function (a, b) {
+  var pa = String(a).split('.');
+  var pb = String(b).split('.');
+  var len = Math.max(pa.length, pb.length);
+  for (var i = 0; i < len; i++) {
+    var na = parseInt(pa[i] || '0', 10) || 0;
+    var nb = parseInt(pb[i] || '0', 10) || 0;
+    if (na > nb) { return 1; }
+    if (na < nb) { return -1; }
+  }
+  return 0;
+};
+
+// Репозиторий для обновлений: repo_url из настроек, иначе origin гит-клона ~/zvuk-test
+Zvuk.prototype._resolveRepo = function () {
+  var self = this;
+  var defer = libQ.defer();
+  var configured = self.config.get('repo_url');
+  if (configured && String(configured).indexOf('/') > 0) {
+    var clean = String(configured).replace(/\.git$/, '').replace(/^.*github\.com[\/:]/, '');
+    defer.resolve(clean);
+    return defer.promise;
+  }
+  exec('git -C /home/volumio/zvuk-test remote get-url origin', { timeout: 5000 }, function (err, stdout) {
+    if (err || !stdout) {
+      defer.reject(new Error('Репозиторий не найден — укажите repo_url в config.json (формат: владелец/имя)'));
+      return;
+    }
+    var trimmed = String(stdout).trim().replace(/\.git$/, '');
+    var m = trimmed.match(/github\.com[\/:]([^\/]+)\/([^\/]+)/);
+    if (!m) {
+      defer.reject(new Error('Origin не похож на GitHub: ' + trimmed));
+      return;
+    }
+    defer.resolve(m[1] + '/' + m[2]);
+  });
+  return defer.promise;
+};
+
+// Скачивание файла из raw GitHub: сначала ветка main, при неудаче — master
+Zvuk.prototype._githubRaw = function (filePath) {
+  var self = this;
+  return self._resolveRepo().then(function (repo) {
+    return self._rawFromBranch(repo, 'main', filePath)
+      .fail(function () { return self._rawFromBranch(repo, 'master', filePath); });
+  });
+};
+
+Zvuk.prototype._rawFromBranch = function (repo, branch, filePath) {
+  var self = this;
+  var defer = libQ.defer();
+  var url = 'https://raw.githubusercontent.com/' + repo + '/' + branch + '/' + filePath;
+  var req = https.get(url, { headers: { 'User-Agent': UA } }, function (res) {
+    var chunks = [];
+    res.on('data', function (c) { chunks.push(c); });
+    res.on('end', function () {
+      if (res.statusCode === 200) {
+        defer.resolve(Buffer.concat(chunks).toString('utf8'));
+      } else {
+        defer.reject(new Error('HTTP ' + res.statusCode + ' (' + branch + '): ' + filePath));
+      }
+    });
+  });
+  req.on('error', function (e) { defer.reject(new Error('Сеть: ' + e.message)); });
+  req.setTimeout(15000, function () {
+    req.destroy();
+    defer.reject(new Error('Таймаут скачивания ' + filePath));
+  });
+  return defer.promise;
+};
+
+Zvuk.prototype.checkForUpdate = function () {
+  var self = this;
+  var localVersion = self._pluginVersion();
+  self.logger.info('ZVUK: checkForUpdate, local ' + localVersion);
+  return self._githubRaw('package.json').then(function (pkgText) {
+    var remoteVersion;
+    try {
+      remoteVersion = JSON.parse(pkgText).version || '0.0.0';
+    } catch (e) {
+      remoteVersion = '0.0.0';
+    }
+    self._lastCheckedVersion = remoteVersion;
+    var cmp = self._compareVersions(remoteVersion, localVersion);
+    if (cmp > 0) {
+      self.commandRouter.pushToastMessage('success', 'Звук',
+        'Доступно обновление: ' + remoteVersion + ' (установлена ' + localVersion + '). Нажмите «Обновить и перезапустить».');
+    } else if (cmp === 0) {
+      self.commandRouter.pushToastMessage('success', 'Звук', 'Обновлений нет: установлена ' + localVersion + '.');
+    } else {
+      self.commandRouter.pushToastMessage('success', 'Звук', 'На GitHub ' + remoteVersion + ', локально ' + localVersion + '.');
+    }
+    self._pushUIConfig();
+  }).fail(function (e) {
+    self.logger.error('ZVUK: checkForUpdate failed: ' + e);
+    self.commandRouter.pushToastMessage('error', 'Звук', 'Не удалось проверить обновления: ' + e.message);
+  });
+};
+
+Zvuk.prototype.updateAndRestart = function () {
+  var self = this;
+  var localVersion = self._pluginVersion();
+  self.logger.info('ZVUK: updateAndRestart requested, local ' + localVersion);
+  return self._githubRaw('package.json').then(function (pkgText) {
+    var remoteVersion;
+    try {
+      remoteVersion = JSON.parse(pkgText).version || '0.0.0';
+    } catch (e) {
+      throw new Error('GitHub вернул некорректный package.json');
+    }
+    if (self._compareVersions(remoteVersion, localVersion) <= 0) {
+      self.commandRouter.pushToastMessage('success', 'Звук',
+        'Обновлений нет: установлена ' + localVersion + ', на GitHub ' + remoteVersion + '.');
+      return;
+    }
+    var files = ['index.js', 'radio.js', 'radio_catalog_seed.json', 'package.json', 'UIConfig.json', 'i18n/strings_en.json', 'i18n/strings_ru.json'];
+    var queue = files.slice();
+    var fetched = [];
+    var aborted = false;
+
+    // v0.0.27: строгое обновление — все файлы обязательны. Один не скачался —
+    // обновление отменяется целиком: файлы пишутся только после того, как
+    // скачались все, поэтому установленная версия остаётся рабочей.
+    function abortUpdate(f, reason) {
+      if (aborted) { return; }
+      aborted = true;
+      queue = [];
+      self.logger.error('ZVUK: update aborted on required file ' + f + ': ' + reason);
+      self.commandRouter.pushToastMessage('error', 'Звук',
+        'Обновление не удалось: файл ' + f + ' не найден в репо. Установленная версия не изменена.');
+    }
+
+    function nextOne() {
+      if (aborted) { return; }
+      if (!queue.length) { self._applyUpdate(remoteVersion, fetched); return; }
+      var f = queue.shift();
+      self._githubRaw(f).then(function (body) {
+        fetched.push({ file: f, body: body });
+        self.logger.info('ZVUK: update: fetched ' + f);
+        nextOne();
+      }).fail(function (e) {
+        abortUpdate(f, e && e.message ? e.message : String(e));
+      });
+    }
+    nextOne();
+  }).fail(function (e) {
+    self.logger.error('ZVUK: updateAndRestart failed: ' + e);
+    self.commandRouter.pushToastMessage('error', 'Звук', 'Обновление не удалось: ' + e.message);
+  });
+};
+
+Zvuk.prototype._applyUpdate = function (remoteVersion, fetched) {
+  var self = this;
+  var written = 0;
+  fetched.forEach(function (r) {
+    var target = path.join(__dirname, r.file);
+    try {
+      if (fs.existsSync(target)) {
+        fs.copyFileSync(target, target + '.bak');
+      }
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, r.body);
+      written++;
+    } catch (e) {
+      self.logger.error('ZVUK: update: write failed for ' + r.file + ': ' + e);
+    }
+  });
+  self.logger.info('ZVUK: update: written ' + written + ' files, version ' + remoteVersion);
+  if (written === 0) {
+    self.commandRouter.pushToastMessage('error', 'Звук', 'Обновление не удалось: не удалось записать файлы.');
+    return;
+  }
+  self.commandRouter.pushToastMessage('success', 'Звук',
+    'Обновление до ' + remoteVersion + ' установлено. Перезапуск через 5 секунд...');
+  setTimeout(function () {
+    exec('sudo systemctl restart volumio', function (err) {
+      if (err) { self.logger.error('ZVUK: restart failed: ' + err); }
+    });
+  }, 5000);
+};
