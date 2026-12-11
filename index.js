@@ -136,7 +136,7 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.38 запущен (мост книг: libQ-промис + реестр глав)');
+  self.logger.info('ZVUK: плагин v0.0.39 запущен (мост книг: строка-ссылка + реестр глав)');
 
   // v0.0.32: догляд тегов — независимая от фильтра защита от затирания MPD
   try { self._installTagWatcher(); } catch (e) { self.logger.error('ZVUK: tag watcher: ' + e); }
@@ -926,10 +926,6 @@ Zvuk.prototype.explodeUri = function (uri) {
       .fail(function (e) { defer.reject(e); });
   } else if (uri.indexOf('zvuk/book/') === 0) {
     // v0.0.24: главы книги играются штатными треками (разведка это подтвердила)
-    // v0.0.35: помечаем id глав — они пойдут через мост без ID3-тегов
-    try {
-      res.bookIds = res.itemIds; // реестр заполним после получения id
-    } catch (e) {}
     self._getBookChapters(uri.replace('zvuk/book/', ''))
       .then(function (res) {
         res.itemIds.forEach(function (id) { self._bookChapters[String(id)] = true; });
@@ -1013,6 +1009,10 @@ Zvuk.prototype.clearAddPlayTrack = function (cmd) {
       if (self._bookChapters[String(trackId)]) {
         return self.radio.startCleanBridge(url)
           .then(function (burl) {
+            // v0.0.39: броня — если старый radio.js резолвит объектом, строим строку сами
+            if (burl && typeof burl === 'object' && burl.port) {
+              burl = 'http://127.0.0.1:' + burl.port + '/zvuk-book';
+            }
             self.logger.info('ZVUK: глава книги — мост без ID3 на ' + burl);
             self._bookBridgeActive = true;
             return burl;
@@ -1284,7 +1284,7 @@ Zvuk.prototype._installStateFilter = function () {
       return self._fixQueueItems(res);
     };
   }
-  self.logger.info('ZVUK: фильтр состояния установлен (v0.0.36)');
+  self.logger.info('ZVUK: фильтр состояния установлен (v0.0.39)');
 };
 
 Zvuk.prototype._scheduleRetags = function () {

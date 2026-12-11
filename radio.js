@@ -29,6 +29,8 @@ function Radio(logger, plugin) {
   this.bridges = {};           // id станции -> { child, port }
   this.nextPort = 9901;
   this.bookBridge = null;      // v0.0.38: мост главы книги
+  // v0.0.39: отпечаток версии — мгновенно видно, какая сборка на устройстве
+  this.logger.info('ZVUK-RADIO: модуль v0.0.39 (мост отдаёт строку-ссылку)');
 }
 
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -354,7 +356,9 @@ Radio.prototype.startCleanBridge = function (srcUrl) {
         armIdle();
         self.logger.info('ZVUK-BOOK: мост (' + codec.label + ') на порту ' + port);
         self.bookBridge = { child: child, server: server, port: port, mime: codec.mime }; // v0.0.36: под надзором
-        resolve({ child: child, server: server, port: port, mime: codec.mime });
+        // v0.0.39: резолвим строкой-ссылкой, а не объектом —
+        // ветка глав в index.js ждёт именно строку (burl.split, _streamToTrack)
+        resolve('http://127.0.0.1:' + port + '/zvuk-book');
       };
 
       var fail = function (err) {
