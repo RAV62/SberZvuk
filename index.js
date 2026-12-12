@@ -345,14 +345,16 @@ Zvuk.prototype.saveOptions = function (data) {
       var ee = readVal(data.wave_energy);
       if (['calm', 'neutral', 'energy'].indexOf(ee) >= 0) { self.config.set('wave_energy', ee); }
     }
-    // v0.0.75: жанры — одиннадцать переключателей, мультивыбор
-    WAVE_GENRES.forEach(function (g) {
-      var gkey = 'wave_genre_' + g.name;
-      if (data && data[gkey] !== undefined) {
-        var gv = readVal(data[gkey]);
-        self.config.set(gkey, gv === true || gv === 'true');
+    // v0.0.76: жанры — одиннадцать переключателей wave_g_<slug>
+    if (data) {
+      for (var gi = 0; gi < WAVE_GENRES.length; gi++) {
+        var gkey = 'wave_g_' + WAVE_GENRES[gi].name;
+        if (data[gkey] !== undefined) {
+          var gv = data[gkey];
+          self.config.set(gkey, gv === true || gv === 'true' || gv === 1 || gv === '1');
+        }
       }
-    });
+    }
     self.token = self.config.get('token') || null;
     self.logger.info('ZVUK: options saved, token set: ' + (self.token ? 'yes' : 'no') +
       ', quality: ' + self.config.get('quality') +
@@ -360,10 +362,7 @@ Zvuk.prototype.saveOptions = function (data) {
       ', popular: ' + self.config.get('wave_popular') +
       ', mood: ' + self.config.get('wave_mood') +
       ', energy: ' + self.config.get('wave_energy') +
-      ', genres: [' + WAVE_GENRES.filter(function (g) {
-        var v = self.config.get('wave_genre_' + g.name);
-        return v === undefined || v === true || v === 'true';
-      }).map(function (g) { return g.name; }).join(',') + ']);
+      ', genres: ' + WAVE_GENRES.filter(function (x) { return self.config.get('wave_g_' + x.name) !== false; }).map(function (x) { return x.name; }).join(', '));
 
     // Тост: подтверждение сохранения
     self.commandRouter.pushToastMessage('success', 'Звук',
@@ -985,13 +984,10 @@ Zvuk.prototype._getWaveOptions = function () {
     return s;
   }
   opts.mood = 'energy:' + fmtWave(e) + ',fun:' + fmtWave(f);
-  // v0.0.75: жанры — одиннадцать переключателей; все включены (по умолчанию) = поле genre не шлём (как на сайте)
-  var gon = WAVE_GENRES.filter(function (x) {
-    var v = self.config.get('wave_genre_' + x.name);
-    return v === undefined || v === true || v === 'true';
-  });
-  if (gon.length > 0 && gon.length < WAVE_GENRES.length) {
-    opts.genre = gon.map(function (x) { return { name: x.name, type: 'LVL1' }; });
+  // v0.0.76: Жанры — одиннадцать переключателей; включены все или ни одного — поле genre не шлём (как на сайте по умолчанию)
+  var gOn = WAVE_GENRES.filter(function (x) { return self.config.get('wave_g_' + x.name) !== false; });
+  if (gOn.length > 0 && gOn.length < WAVE_GENRES.length) {
+    opts.genre = gOn.map(function (x) { return { name: x.name, type: 'LVL1' }; });
   }
   return opts;
 };
