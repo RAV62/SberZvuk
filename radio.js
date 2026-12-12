@@ -36,7 +36,7 @@ function Radio(logger, plugin) {
   this.logoActive = 0; // v0.0.69: параллельный конвейер — до 4 одновременно
   this.logoDirty = false;
   // v0.0.39: отпечаток версии — мгновенно видно, какая сборка на устройстве
-  this.logger.info('ZVUK-RADIO: модуль v0.0.69 (каталог fm + digital, белая подложка логотипов; параллельная очередь лого)')
+  this.logger.info('ZVUK-RADIO: модуль v0.0.70 (каталог fm + digital, белая подложка логотипов; параллельная очередь лого)')
 }
 
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }

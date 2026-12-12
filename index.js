@@ -165,7 +165,7 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.69 запущен (персональный поток: тап сразу треки, Play по папке + дозаправка; параллельная очередь лого)');
+  self.logger.info('ZVUK: плагин v0.0.70 запущен (персональный поток: настройки волны из профиля аккаунта, дозаправка очереди; параллельная очередь лого)');
 
   // v0.0.55: автосейв закладок — раз в 10 с, пишет только при сдвиге позиции
   try { self._bookMarksTick(); } catch (e) {}
@@ -902,14 +902,14 @@ Zvuk.prototype._getSynthTracks = function (synthId) {
 
 // ---------- Воспроизведение ----------
 
-// v0.0.69: персональный поток — порция треков (как на сайте Звука)
+// v0.0.70: персональный поток — порция треков; стиль/язык волны берутся из профиля аккаунта
 Zvuk.prototype._getPersonalWave = function (first) {
   var self = this;
   var f = first || WAVE_BATCH;
   return self._gql(Q_PERSONAL_WAVE, 'getPersonalWave', {
     waveSrc: 'AMAZME',
     first: f,
-    options: { popular: null, mood: 'energy:0.49,fun:0.49', language: 'russian', vocal: 1 }
+    // v0.0.70: options не передаём — сервер берёт стиль и язык из профиля аккаунта
   }).then(function (data) {
     var rows = data.personalWaveContent || [];
     if (!rows.length) { throw new Error('Звук: персональный поток вернул пусто'); }
@@ -918,6 +918,9 @@ Zvuk.prototype._getPersonalWave = function (first) {
     if (!fresh.length) { self._waveSeen = {}; fresh = rows; } // всё уже играли — сброс памяти
     fresh.forEach(function (t) { self._waveSeen[String(t.id)] = true; });
     return self._getTracksMeta(fresh.map(function (t) { return String(t.id); }));
+  }).fail(function (e) {
+    self.logger.error('ZVUK: wave — ошибка запроса: ' + ((e && e.message) ? e.message : e));
+    throw e;
   });
 };
 
