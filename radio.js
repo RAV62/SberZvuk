@@ -36,7 +36,7 @@ function Radio(logger, plugin) {
   this.logoBusy = false;
   this.logoDirty = false;
   // v0.0.39: отпечаток версии — мгновенно видно, какая сборка на устройстве
-  this.logger.info('ZVUK-RADIO: модуль v0.0.66 (каталог fm + digital, белая подложка логотипов)')
+  this.logger.info('ZVUK-RADIO: модуль v0.0.67 (каталог fm + digital, белая подложка логотипов)')
 }
 
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -261,6 +261,28 @@ Radio.prototype._ensureLogoBg = function () {
     return;
   }
   if (!self.logoQueue) { self.logoQueue = []; }
+  // v0.0.67: штамп версии генерации — после обновления плагина дефектные/старые лого
+  // пересобираются автоматически, без ручной чистки папки icons
+  var stamp = path.join(self.iconsDir, '.bgver');
+  var stampVer = '';
+  try { stampVer = fs.readFileSync(stamp, 'utf8').trim(); } catch (e) {}
+  if (stampVer !== '0.0.67') {
+    var stale = 0;
+    try {
+      var files = fs.readdirSync(self.iconsDir);
+      for (var k = 0; k < files.length; k++) {
+        if (files[k].slice(0, 6) === 'radio_') { // лого станций и их tmp-остатки; radio_fm/radio_digital не трогаем
+          try { fs.unlinkSync(path.join(self.iconsDir, files[k])); stale++; } catch (e2) {}
+        }
+      }
+    } catch (e) {}
+    for (var j = 0; j < self.catalog.length; j++) {
+      var s0 = self.catalog[j];
+      if (s0) { s0.logoBgDone = false; s0.logoBgKey = null; if (s0.logoCdn) { s0.logo = s0.logoCdn; } }
+    }
+    try { fs.writeFileSync(stamp, '0.0.67'); } catch (e) {}
+    if (stale) { self.logger.info('ZVUK-RADIO: устаревших лого удалено: ' + stale + ' — пересборка с подложкой 0.0.67'); }
+  }
   var added = 0;
   var cat = self.catalog;
   for (var i = 0; i < cat.length; i++) {
@@ -350,22 +372,28 @@ Radio.prototype._logoProcess = function (st) {
   var self = this;
   var name = 'radio_' + String(st.id) + '_' + self._logoHash(st.logoCdn) + '.png';
   var out = path.join(self.iconsDir, name);
-  var tmpIn = out + '.in.tmp';
-  var tmpOut = out + '.tmp.png';
+  var tmpIn = out + '.in.png';   // v0.0.67: вход тоже с .png — формат определяется сам
+  var tmpOut = out + '.out.png'; // v0.0.65/67: tmp-имя с .png (ffmpeg не знает формат по .out.tmp)
   return self._logoDownload(st.logoCdn).then(function (buf) {
     fs.writeFileSync(tmpIn, buf);
     return new Promise(function (resolve, reject) {
+      // v0.0.67: главный вход — БЕЛЫЙ ХОЛСТ 300x300, логотип кладётся ПОВЕРХ него.
+      // (в 0.0.66 входы были перепутаны: холст ложился маленьким квадратом поверх лого,
+      // а прозрачные пиксели самого лого так и оставались прозрачными)
       var ff = spawn('/usr/bin/ffmpeg', [
-        '-loglevel', 'error', '-y', '-i', tmpIn,
+        '-loglevel', 'error', '-y',
         '-f', 'lavfi', '-i', 'color=c=white:s=300x300',
         '-i', tmpIn,
-        '-filter_complex', '[1:v]scale=300:300:force_original_aspect_ratio=decrease[a];[0:v][a]overlay=(W-w)/2:(H-h)/2',
-        '-frames:v', '1', '-f', 'image2', tmpOut
+        '-filter_complex', '[1:v]scale=280:280:force_original_aspect_ratio=decrease[lg];[0:v][lg]overlay=(W-w)/2:(H-h)/2',
+        '-frames:v', '1',
+        '-f', 'image2',
+        tmpOut
       ], { stdio: ['ignore', 'ignore', 'pipe'] });
       var errTail = '';
       ff.stderr.on('data', function (c) { errTail = (errTail + c.toString()).slice(-300); });
       ff.on('error', function (e) {
         try { fs.unlinkSync(tmpIn); } catch (e2) {}
+        try { fs.unlinkSync(tmpOut); } catch (e2) {}
         reject(new Error('ffmpeg не запустился: ' + e.message));
       });
       ff.on('close', function (code) {
