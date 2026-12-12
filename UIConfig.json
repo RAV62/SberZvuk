@@ -69,7 +69,17 @@
           "wave_popular",
           "wave_mood",
           "wave_energy",
-          "wave_genre"
+          "wave_genre_classical",
+          "wave_genre_easy_listening_ambient",
+          "wave_genre_electronic",
+          "wave_genre_folk_world_country",
+          "wave_genre_hip_hop",
+          "wave_genre_indie",
+          "wave_genre_instrumental_acoustic",
+          "wave_genre_metal",
+          "wave_genre_pop",
+          "wave_genre_rock",
+          "wave_genre_soundtrack"
         ]
       },
       "content": [
@@ -162,64 +172,84 @@
           ]
         },
         {
-          "id": "wave_genre",
-          "type": "select",
-          "element": "select",
-          "label": "Жанр",
-          "value": "all",
-          "options": [
-            {
-              "value": "all",
-              "label": "Все жанры (как на сайте по умолчанию)"
-            },
-            {
-              "value": "classical",
-              "label": "Классическая"
-            },
-            {
-              "value": "easy_listening_ambient",
-              "label": "Лёгкая музыка / эмбиент"
-            },
-            {
-              "value": "electronic",
-              "label": "Электронная"
-            },
-            {
-              "value": "folk_world_country",
-              "label": "Фолк, мир, кантри"
-            },
-            {
-              "value": "hip_hop",
-              "label": "Хип-хоп"
-            },
-            {
-              "value": "indie",
-              "label": "Инди"
-            },
-            {
-              "value": "instrumental_acoustic",
-              "label": "Инструментальная"
-            },
-            {
-              "value": "metal",
-              "label": "Метал"
-            },
-            {
-              "value": "pop",
-              "label": "Поп"
-            },
-            {
-              "value": "rock",
-              "label": "Рок"
-            },
-            {
-              "value": "soundtrack",
-              "label": "Саундтреки"
-            }
-          ]
+          "id": "wave_genre_classical",
+          "type": "toggle",
+          "element": "toggle",
+          "label": "Классическая",
+          "value": true
+        },
+        {
+          "id": "wave_genre_easy_listening_ambient",
+          "type": "toggle",
+          "element": "toggle",
+          "label": "Лёгкая музыка / эмбиент",
+          "value": true
+        },
+        {
+          "id": "wave_genre_electronic",
+          "type": "toggle",
+          "element": "toggle",
+          "label": "Электронная",
+          "value": true
+        },
+        {
+          "id": "wave_genre_folk_world_country",
+          "type": "toggle",
+          "element": "toggle",
+          "label": "Фолк, мир, кантри",
+          "value": true
+        },
+        {
+          "id": "wave_genre_hip_hop",
+          "type": "toggle",
+          "element": "toggle",
+          "label": "Хип-хоп",
+          "value": true
+        },
+        {
+          "id": "wave_genre_indie",
+          "type": "toggle",
+          "element": "toggle",
+          "label": "Инди",
+          "value": true
+        },
+        {
+          "id": "wave_genre_instrumental_acoustic",
+          "type": "toggle",
+          "element": "toggle",
+          "label": "Инструментальная",
+          "value": true
+        },
+        {
+          "id": "wave_genre_metal",
+          "type": "toggle",
+          "element": "toggle",
+          "label": "Метал",
+          "value": true
+        },
+        {
+          "id": "wave_genre_pop",
+          "type": "toggle",
+          "element": "toggle",
+          "label": "Поп",
+          "value": true
+        },
+        {
+          "id": "wave_genre_rock",
+          "type": "toggle",
+          "element": "toggle",
+          "label": "Рок",
+          "value": true
+        },
+        {
+          "id": "wave_genre_soundtrack",
+          "type": "toggle",
+          "element": "toggle",
+          "label": "Саундтреки",
+          "value": true
         }
       ],
-      "description": "Фильтры сняты с сайта по HAR (снимки 6–14). Селектор «Все жанры» повторяет поведение сайта: поле genre не шлётся вовсе. Настроение и Энергия — независимые оси площадки настроения с сайта."
+      "description": "Фильтры сняты с сайта по HAR (снимки 6–14). Все 11 жанров включены (как на сайте по умолчанию) — поле genre не шлётся. Выключите хотя бы один — в запрос уйдут только включённые. Настроение и Энергия — независимые оси площадки настроения с сайта."
     }
   ]
 }

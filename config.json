@@ -1,34 +1,41 @@
 {
- "token": {
-  "type": "string",
-  "value": ""
- },
- "quality": {
-  "type": "string",
-  "value": "high"
- },
- "repo_url": {
-  "type": "string",
-  "value": "RAV62/SberZvuk"
- },
- "wave_langvocal": {
-  "type": "string",
-  "value": "all"
- },
- "wave_popular": {
-  "type": "string",
-  "value": "null"
- },
- "wave_energy": {
-  "type": "string",
-  "value": "neutral"
- },
- "wave_mood": {
-  "type": "string",
-  "value": "neutral"
- },
- "wave_genre": {
-  "type": "string",
-  "value": "all"
- }
+  "token": {
+    "type": "string",
+    "value": ""
+  },
+  "quality": {
+    "type": "string",
+    "value": "high"
+  },
+  "repo_url": {
+    "type": "string",
+    "value": "RAV62/SberZvuk"
+  },
+  "wave_langvocal": {
+    "type": "string",
+    "value": "all"
+  },
+  "wave_popular": {
+    "type": "string",
+    "value": "null"
+  },
+  "wave_energy": {
+    "type": "string",
+    "value": "neutral"
+  },
+  "wave_mood": {
+    "type": "string",
+    "value": "neutral"
+  },
+  "wave_genre_classical": true,
+  "wave_genre_easy_listening_ambient": true,
+  "wave_genre_electronic": true,
+  "wave_genre_folk_world_country": true,
+  "wave_genre_hip_hop": true,
+  "wave_genre_indie": true,
+  "wave_genre_instrumental_acoustic": true,
+  "wave_genre_metal": true,
+  "wave_genre_pop": true,
+  "wave_genre_rock": true,
+  "wave_genre_soundtrack": true
 }
