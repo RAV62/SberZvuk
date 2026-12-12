@@ -36,7 +36,7 @@ function Radio(logger, plugin) {
   this.logoBusy = false;
   this.logoDirty = false;
   // v0.0.39: отпечаток версии — мгновенно видно, какая сборка на устройстве
-  this.logger.info('ZVUK-RADIO: модуль v0.0.65 (каталог fm + digital, белая подложка логотипов)')
+  this.logger.info('ZVUK-RADIO: модуль v0.0.66 (каталог fm + digital, белая подложка логотипов)')
 }
 
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -357,9 +357,10 @@ Radio.prototype._logoProcess = function (st) {
     return new Promise(function (resolve, reject) {
       var ff = spawn('/usr/bin/ffmpeg', [
         '-loglevel', 'error', '-y', '-i', tmpIn,
-        '-vf', 'scale=300:300:force_original_aspect_ratio=decrease,pad=300:300:(ow-iw)/2:(oh-ih)/2:white',
-        '-f', 'image2',
-        tmpOut
+        '-f', 'lavfi', '-i', 'color=c=white:s=300x300',
+        '-i', tmpIn,
+        '-filter_complex', '[1:v]scale=300:300:force_original_aspect_ratio=decrease[a];[0:v][a]overlay=(W-w)/2:(H-h)/2',
+        '-frames:v', '1', '-f', 'image2', tmpOut
       ], { stdio: ['ignore', 'ignore', 'pipe'] });
       var errTail = '';
       ff.stderr.on('data', function (c) { errTail = (errTail + c.toString()).slice(-300); });
