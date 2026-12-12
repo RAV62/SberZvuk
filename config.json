@@ -10,5 +10,17 @@
   "repo_url": {
     "type": "string",
     "value": "RAV62/SberZvuk"
+  },
+  "wave_language": {
+    "type": "string",
+    "value": "foreign"
+  },
+  "wave_vocal": {
+    "type": "string",
+    "value": "instrumental"
+  },
+  "wave_mood": {
+    "type": "string",
+    "value": ""
   }
 }

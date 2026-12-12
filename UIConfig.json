@@ -36,10 +36,89 @@
           "label": "Качество",
           "value": "high",
           "options": [
-            { "value": "flac", "label": "FLAC (нужна подписка)" },
-            { "value": "high", "label": "Высокое (320 kbps)" },
-            { "value": "mid", "label": "Среднее (128 kbps)" }
+            {
+              "value": "flac",
+              "label": "FLAC (нужна подписка)"
+            },
+            {
+              "value": "high",
+              "label": "Высокое (320 kbps)"
+            },
+            {
+              "value": "mid",
+              "label": "Среднее (128 kbps)"
+            }
           ]
+        }
+      ]
+    },
+    {
+      "id": "section_wave",
+      "element": "section",
+      "label": "Мой поток (персональный плейлист)",
+      "icon": "fa-random",
+      "onSave": {
+        "type": "controller",
+        "endpoint": "music_service/zvuk",
+        "method": "saveOptions"
+      },
+      "saveButton": {
+        "label": "Сохранить",
+        "data": [
+          "wave_language",
+          "wave_vocal",
+          "wave_mood"
+        ]
+      },
+      "content": [
+        {
+          "id": "wave_language",
+          "type": "select",
+          "element": "select",
+          "label": "Язык волны",
+          "value": "foreign",
+          "options": [
+            {
+              "value": "foreign",
+              "label": "Зарубежная"
+            },
+            {
+              "value": "russian",
+              "label": "Русская"
+            },
+            {
+              "value": "any",
+              "label": "Любая (настройки аккаунта)"
+            }
+          ]
+        },
+        {
+          "id": "wave_vocal",
+          "type": "select",
+          "element": "select",
+          "label": "Вокал",
+          "value": "instrumental",
+          "options": [
+            {
+              "value": "instrumental",
+              "label": "Без вокала (инструментал)"
+            },
+            {
+              "value": "vocal",
+              "label": "С вокалом"
+            },
+            {
+              "value": "any",
+              "label": "Любой"
+            }
+          ]
+        },
+        {
+          "id": "wave_mood",
+          "type": "text",
+          "element": "input",
+          "label": "Настроение/жанр (mood)",
+          "value": ""
         }
       ]
     }

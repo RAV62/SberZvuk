@@ -165,7 +165,7 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.70 запущен (персональный поток: настройки волны из профиля аккаунта, дозаправка очереди; параллельная очередь лого)');
+  self.logger.info('ZVUK: плагин v0.0.72 запущен (персональный поток: фильтры из настроек, Play по папке + дозаправка; параллельная очередь лого)');
 
   // v0.0.55: автосейв закладок — раз в 10 с, пишет только при сдвиге позиции
   try { self._bookMarksTick(); } catch (e) {}
@@ -310,9 +310,24 @@ Zvuk.prototype.saveOptions = function (data) {
       if (q === 'low') { q = 'mid'; }
       self.config.set('quality', q);
     }
+    // v0.0.72: фильтры персонального потока
+    if (data && data.wave_language !== undefined) {
+      var wl = (typeof data.wave_language === 'object') ? (data.wave_language.value || '') : data.wave_language;
+      if (['any', 'russian', 'foreign'].indexOf(wl) >= 0) { self.config.set('wave_language', wl); }
+    }
+    if (data && data.wave_vocal !== undefined) {
+      var wv = (typeof data.wave_vocal === 'object') ? (data.wave_vocal.value || '') : data.wave_vocal;
+      if (['any', 'vocal', 'instrumental'].indexOf(wv) >= 0) { self.config.set('wave_vocal', wv); }
+    }
+    if (data && data.wave_mood !== undefined) {
+      self.config.set('wave_mood', (typeof data.wave_mood === 'string') ? data.wave_mood : '');
+    }
     self.token = self.config.get('token') || null;
     self.logger.info('ZVUK: options saved, token set: ' + (self.token ? 'yes' : 'no') +
-      ', quality: ' + self.config.get('quality'));
+      ', quality: ' + self.config.get('quality') +
+      ', wave: ' + (self.config.get('wave_language') || 'any') + '/' +
+      (self.config.get('wave_vocal') || 'any') +
+      (self.config.get('wave_mood') ? ('/' + self.config.get('wave_mood')) : ''));
 
     // Тост: подтверждение сохранения
     self.commandRouter.pushToastMessage('success', 'Звук',
@@ -902,14 +917,30 @@ Zvuk.prototype._getSynthTracks = function (synthId) {
 
 // ---------- Воспроизведение ----------
 
-// v0.0.70: персональный поток — порция треков; стиль/язык волны берутся из профиля аккаунта
+// v0.0.69: персональный поток — порция треков (как на сайте Звука)
+// v0.0.72: фильтры волны из настроек плагина (язык / вокал / настроение)
+Zvuk.prototype._getWaveOptions = function () {
+  var self = this;
+  var opts = { popular: null, mood: null };
+  var lang = self.config.get('wave_language') || 'foreign';
+  if (lang === 'russian' || lang === 'foreign') { opts.language = lang; }
+  var voc = self.config.get('wave_vocal') || 'instrumental';
+  if (voc === 'vocal') { opts.vocal = 1; }
+  else if (voc === 'instrumental') { opts.vocal = 0; }
+  var mood = self.config.get('wave_mood');
+  if (mood && String(mood).trim()) { opts.mood = String(mood).trim(); }
+  return opts;
+};
+
 Zvuk.prototype._getPersonalWave = function (first) {
   var self = this;
   var f = first || WAVE_BATCH;
+  var opts = self._getWaveOptions();
+  self.logger.info('ZVUK: wave — порция ' + f + ', фильтры: ' + JSON.stringify(opts));
   return self._gql(Q_PERSONAL_WAVE, 'getPersonalWave', {
     waveSrc: 'AMAZME',
     first: f,
-    // v0.0.70: options не передаём — сервер берёт стиль и язык из профиля аккаунта
+    options: opts
   }).then(function (data) {
     var rows = data.personalWaveContent || [];
     if (!rows.length) { throw new Error('Звук: персональный поток вернул пусто'); }
@@ -918,9 +949,6 @@ Zvuk.prototype._getPersonalWave = function (first) {
     if (!fresh.length) { self._waveSeen = {}; fresh = rows; } // всё уже играли — сброс памяти
     fresh.forEach(function (t) { self._waveSeen[String(t.id)] = true; });
     return self._getTracksMeta(fresh.map(function (t) { return String(t.id); }));
-  }).fail(function (e) {
-    self.logger.error('ZVUK: wave — ошибка запроса: ' + ((e && e.message) ? e.message : e));
-    throw e;
   });
 };
 
@@ -1077,7 +1105,7 @@ Zvuk.prototype.explodeUri = function (uri) {
         items.forEach(function (i) { self._rememberMeta(i); });
         defer.resolve(items);
       })
-      .fail(function (e) { self._waveActive = false; defer.reject(e); });
+      .fail(function (e) { self.logger.error('ZVUK: wave — ошибка запроса: ' + e); self._waveActive = false; defer.reject(e); });
   } else if (uri.indexOf('zvuk/radio/') === 0) {
     // v0.0.26: радиостанция — одиночный элемент очереди, играет через clearAddPlayTrack
     self.radio.getStation(uri.replace('zvuk/radio/', ''))
