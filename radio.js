@@ -33,10 +33,10 @@ function Radio(logger, plugin) {
   // v0.0.64: конвейер белой подложки — локальные лого в icons/
   this.iconsDir = path.join(__dirname, 'icons');
   this.logoQueue = [];
-  this.logoBusy = false;
+  this.logoActive = 0; // v0.0.68: параллельная очередь лого (было logoBusy)
   this.logoDirty = false;
   // v0.0.39: отпечаток версии — мгновенно видно, какая сборка на устройстве
-  this.logger.info('ZVUK-RADIO: модуль v0.0.67 (каталог fm + digital, белая подложка логотипов)')
+  this.logger.info('ZVUK-RADIO: модуль v0.0.68 (каталог fm + digital, персональный поток, параллельная очередь лого)')
 }
 
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -306,30 +306,29 @@ Radio.prototype._ensureLogoBg = function () {
   }
 };
 
+// v0.0.68: параллельная очередь лого — до 4 выкачек одновременно
 Radio.prototype._logoPump = function () {
   var self = this;
-  if (self.logoBusy) { return; }
-  var st = self.logoQueue.shift();
-  if (!st) {
-    self.logoBusy = false;
-    if (self.logoDirty) {
-      self.logoDirty = false;
-      self._logoSaveCache();
-    }
-    return;
+  var CONCURRENCY = 4;
+  while ((self.logoActive || 0) < CONCURRENCY) {
+    let st = self.logoQueue.shift();
+    if (!st) { break; }
+    self.logoActive = (self.logoActive || 0) + 1;
+    self._logoProcess(st)
+      .then(function () { st.logoBgDone = true; self.logoDirty = true; })
+      .catch(function (e) {
+        st.logoBgDone = true; // повтор попытки — в следующей сессии/после перезапуска
+        self.logger.info('ZVUK-RADIO: подложка не удалась для «' + (st.name || st.id) + '»: ' + (e && e.message ? e.message : e));
+      })
+      .then(function () {
+        self.logoActive = Math.max(0, (self.logoActive || 0) - 1);
+        if (!self.logoQueue.length && !self.logoActive && self.logoDirty) {
+          self.logoDirty = false;
+          self._logoSaveCache();
+        }
+        setTimeout(function () { self._logoPump(); }, 150);
+      });
   }
-  self.logoBusy = true;
-  self._logoProcess(st).then(function () {
-    st.logoBgDone = true;
-    self.logoDirty = true;
-    self.logoBusy = false;
-    setTimeout(function () { self._logoPump(); }, 300);
-  }).catch(function (e) {
-    st.logoBgDone = true; // повтор попытки — в следующей сессии/после перезапуска
-    self.logger.info('ZVUK-RADIO: подложка не удалась для «' + (st.name || st.id) + '»: ' + (e && e.message ? e.message : e));
-    self.logoBusy = false;
-    setTimeout(function () { self._logoPump(); }, 300);
-  });
 };
 
 Radio.prototype._logoDownload = function (url) {
