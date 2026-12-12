@@ -292,6 +292,22 @@ Zvuk.prototype.getUIConfig = function () {
             ]
           });
         }
+        // v0.0.78: подстановка сохранённых значений в форму
+        var waveIds = ['quality', 'wave_langvocal', 'wave_popular', 'wave_mood', 'wave_energy',
+          'wave_g_classical', 'wave_g_easy_listening_ambient', 'wave_g_electronic',
+          'wave_g_folk_world_country', 'wave_g_hip_hop', 'wave_g_indie',
+          'wave_g_instrumental_acoustic', 'wave_g_metal', 'wave_g_pop', 'wave_g_rock',
+          'wave_g_soundtrack'];
+        uiconf.sections.forEach(function (sec) {
+          (sec.content || []).forEach(function (item) {
+            if (item && waveIds.indexOf(item.id) >= 0) {
+              var stored = self.config.get(item.id);
+              if (stored !== undefined && stored !== null && stored !== '') {
+                item.value = stored;
+              }
+            }
+          });
+        });
       } catch (e) {
         self.logger.error('ZVUK: uiconf decorate failed: ' + e);
       }
