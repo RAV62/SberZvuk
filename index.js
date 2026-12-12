@@ -83,6 +83,10 @@ function Zvuk(context) {
   self._releaseParents = {};
   // v0.0.26: радио — каталог станций, ffmpeg-мосты, состояние для getState
   self.radio = new Radio(self.logger, self);
+  // v0.0.64: конвейер белой подложки стартует вместе с плагином
+  setTimeout(function () {
+    self.radio.loadCatalog().then(function () {}).fail(function () {});
+  }, 8000);
   self._radioNow = null;
   self._radioStreamUrl = null;
   // v0.0.35: реестр глав книг — они играются через мост без ID3-тегов
@@ -2325,7 +2329,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
         });
       });
   } else if (uri === 'zvuk/radio') {
-    // v0.0.61: корень радио — две папки с иконками, включён переключатель Список/Решётка
+    // v0.0.60: корень радио — две папки, каталог разделён через BroadcastType
     defer.resolve({
       navigation: {
         prev: { uri: 'zvuk' },
@@ -2333,10 +2337,8 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
           title: 'Радио',
           availableListViews: ['grid', 'list'],
           items: [
-            { service: 'zvuk', type: 'folder', title: 'FM-радио', icon: 'fa fa-broadcast-tower',
-              uri: 'zvuk/radio/group/fm' },
-            { service: 'zvuk', type: 'folder', title: 'Цифровые станции', icon: 'fa fa-satellite-dish',
-              uri: 'zvuk/radio/group/digital' }
+            { service: 'zvuk', type: 'folder', title: 'FM-радио', icon: 'fa fa-broadcast-tower', albumart: '/albumart?sourceicon=music_service/zvuk/icons/radio_fm.png', uri: 'zvuk/radio/group/fm' },
+            { service: 'zvuk', type: 'folder', title: 'Цифровые станции', icon: 'fa fa-satellite-dish', albumart: '/albumart?sourceicon=music_service/zvuk/icons/radio_digital.png', uri: 'zvuk/radio/group/digital' }
           ]
         }]
       }
@@ -2478,6 +2480,38 @@ Zvuk.prototype._resolveRepo = function () {
   return defer.promise;
 };
 
+// v0.0.64: бинарное скачивание (PNG-иконки) — без перекодировки в текст
+Zvuk.prototype._rawBin = function (filePath) {
+  var self = this;
+  return self._resolveRepo().then(function (repo) {
+    return self._rawBinFrom(repo, 'main', filePath)
+      .fail(function () { return self._rawBinFrom(repo, 'master', filePath); });
+  });
+};
+
+Zvuk.prototype._rawBinFrom = function (repo, branch, filePath) {
+  var defer = libQ.defer();
+  var url = 'https://raw.githubusercontent.com/' + repo + '/' + branch + '/' + filePath;
+  var req = https.get(url, { headers: { 'User-Agent': UA } }, function (res) {
+    var chunks = [];
+    res.on('data', function (c) { chunks.push(c); });
+    res.on('end', function () {
+      if (res.statusCode === 200) {
+        defer.resolve(Buffer.concat(chunks));
+      } else {
+        defer.reject(new Error('HTTP ' + res.statusCode + ' (' + branch + '): ' + filePath));
+      }
+    });
+  });
+  req.on('error', function (e) { defer.reject(new Error('Сеть: ' + e.message)); });
+  req.setTimeout(15000, function () {
+    req.destroy();
+    defer.reject(new Error('Таймаут скачивания ' + filePath));
+  });
+  return defer.promise;
+};
+
+
 // Скачивание файла из raw GitHub: сначала ветка main, при неудаче — master
 Zvuk.prototype._githubRaw = function (filePath) {
   var self = this;
@@ -2573,7 +2607,7 @@ Zvuk.prototype.updateAndRestart = function () {
 
     function nextOne() {
       if (aborted) { return; }
-      if (!queue.length) { self._applyUpdate(remoteVersion, fetched); return; }
+      if (!queue.length) { self._fetchIcons(remoteVersion, fetched); return; }
       var f = queue.shift();
       self._githubRaw(f).then(function (body) {
         fetched.push({ file: f, body: body });
@@ -2589,6 +2623,25 @@ Zvuk.prototype.updateAndRestart = function () {
     self.commandRouter.pushToastMessage('error', 'Звук', 'Обновление не удалось: ' + e.message);
   });
 };
+
+// v0.0.64: иконки докачиваются как бинарники и НЕ критичны для обновления
+Zvuk.prototype._fetchIcons = function (remoteVersion, fetched) {
+  var self = this;
+  var icons = ['icons/radio_fm.png', 'icons/radio_digital.png'];
+  function next(i) {
+    if (i >= icons.length) { self._applyUpdate(remoteVersion, fetched); return; }
+    self._rawBin(icons[i]).then(function (buf) {
+      fetched.push({ file: icons[i], body: buf, binary: true });
+      self.logger.info('ZVUK: update: fetched ' + icons[i]);
+      next(i + 1);
+    }).fail(function (e) {
+      self.logger.info('ZVUK: update: иконка ' + icons[i] + ' не скачалась (' + (e && e.message ? e.message : String(e)) + ') — ставим обновление без неё');
+      next(i + 1);
+    });
+  }
+  next(0);
+};
+
 
 Zvuk.prototype._applyUpdate = function (remoteVersion, fetched) {
   var self = this;
