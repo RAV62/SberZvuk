@@ -28,6 +28,21 @@ const Q_SYNTH = 'query getSynth($ids: [ID!]!) { synthesisPlaylist(ids: $ids) { i
 const SYNTH_IDS = ['1', '2', '3', '4', '5', '6'];
 // v0.0.69: персональный поток — запрос, проверенный с устройства (HTTP 200)
 const Q_PERSONAL_WAVE = 'query getPersonalWave($contentInput: PersonalWaveContentInput, $first: PositiveInt! = 2, $options: PersonalWaveOptions, $waveInput: WaveInput, $waveSrc: MagicSource) { personalWaveContent(contentInput: $contentInput, first: $first, options: $options, waveInput: $waveInput, waveSrc: $waveSrc) { id title duration artists { title } release { title } } }';
+
+// v0.0.73: жанры волны — сняты с сайта по HAR (снимок 11.txt): массив объектов {name, type:'LVL1'}
+var WAVE_GENRES = [
+  { name: 'classical',              label: 'Классическая' },
+  { name: 'easy_listening_ambient', label: 'Лёгкая музыка / эмбиент' },
+  { name: 'electronic',             label: 'Электронная' },
+  { name: 'folk_world_country',     label: 'Фолк, мир, кантри' },
+  { name: 'hip_hop',                label: 'Хип-хоп' },
+  { name: 'indie',                  label: 'Инди' },
+  { name: 'instrumental_acoustic',  label: 'Инструментальная' },
+  { name: 'metal',                  label: 'Метал' },
+  { name: 'pop',                    label: 'Поп' },
+  { name: 'rock',                   label: 'Рок' },
+  { name: 'soundtrack',             label: 'Саундтреки' }
+];
 const WAVE_BATCH = 10; // размер порции персонального потока
 // v0.0.56: заголовки строк запуска книги
 var BOOK_RESUME_TITLE = 'Продолжить с закладки';
@@ -310,24 +325,43 @@ Zvuk.prototype.saveOptions = function (data) {
       if (q === 'low') { q = 'mid'; }
       self.config.set('quality', q);
     }
-    // v0.0.72: фильтры персонального потока
-    if (data && data.wave_language !== undefined) {
-      var wl = (typeof data.wave_language === 'object') ? (data.wave_language.value || '') : data.wave_language;
-      if (['any', 'russian', 'foreign'].indexOf(wl) >= 0) { self.config.set('wave_language', wl); }
+    // v0.0.73: фильтры персонального потока — полный словарь, снят с сайта по HAR (снимки 6–14)
+    // Правило сайта: нет поля — сервер не фильтрует; mood и popular сайт шлёт всегда
+    function readVal(v) { return (typeof v === 'object' && v !== null) ? (v.value || '') : v; }
+    if (data && data.wave_langvocal !== undefined) {
+      var lv = readVal(data.wave_langvocal);
+      if (['all', 'foreign', 'russian', 'instrumental'].indexOf(lv) >= 0) { self.config.set('wave_langvocal', lv); }
     }
-    if (data && data.wave_vocal !== undefined) {
-      var wv = (typeof data.wave_vocal === 'object') ? (data.wave_vocal.value || '') : data.wave_vocal;
-      if (['any', 'vocal', 'instrumental'].indexOf(wv) >= 0) { self.config.set('wave_vocal', wv); }
+    if (data && data.wave_popular !== undefined) {
+      var wp = String(readVal(data.wave_popular));
+      if (['null', '0', '1'].indexOf(wp) >= 0) { self.config.set('wave_popular', wp); }
     }
-    if (data && data.wave_mood !== undefined) {
-      self.config.set('wave_mood', (typeof data.wave_mood === 'string') ? data.wave_mood : '');
+    if (data && data.wave_mood_mode !== undefined) {
+      var mm = readVal(data.wave_mood_mode);
+      if (['neutral', 'fun', 'sad', 'energy', 'calm', 'custom'].indexOf(mm) >= 0) { self.config.set('wave_mood_mode', mm); }
     }
+    if (data && data.wave_energy !== undefined) {
+      var we = parseFloat(readVal(data.wave_energy));
+      if (!isNaN(we)) { self.config.set('wave_energy', String(Math.min(1, Math.max(0, we)))); }
+    }
+    if (data && data.wave_fun !== undefined) {
+      var wf = parseFloat(readVal(data.wave_fun));
+      if (!isNaN(wf)) { self.config.set('wave_fun', String(Math.min(1, Math.max(0, wf)))); }
+    }
+    WAVE_GENRES.forEach(function (g) {
+      var gkey = 'wave_g_' + g.name;
+      if (data && data[gkey] !== undefined) {
+        var gv = readVal(data[gkey]);
+        self.config.set(gkey, (gv === true || gv === 'true'));
+      }
+    });
     self.token = self.config.get('token') || null;
     self.logger.info('ZVUK: options saved, token set: ' + (self.token ? 'yes' : 'no') +
       ', quality: ' + self.config.get('quality') +
-      ', wave: ' + (self.config.get('wave_language') || 'any') + '/' +
-      (self.config.get('wave_vocal') || 'any') +
-      (self.config.get('wave_mood') ? ('/' + self.config.get('wave_mood')) : ''));
+      ', langvocal: ' + self.config.get('wave_langvocal') +
+      ', popular: ' + self.config.get('wave_popular') +
+      ', mood: ' + self.config.get('wave_mood_mode') +
+      '(' + self.config.get('wave_energy') + '/' + self.config.get('wave_fun') + ')');
 
     // Тост: подтверждение сохранения
     self.commandRouter.pushToastMessage('success', 'Звук',
@@ -918,17 +952,44 @@ Zvuk.prototype._getSynthTracks = function (synthId) {
 // ---------- Воспроизведение ----------
 
 // v0.0.69: персональный поток — порция треков (как на сайте Звука)
-// v0.0.72: фильтры волны из настроек плагина (язык / вокал / настроение)
+// v0.0.73: полный словарь фильтров — снят с сайта по HAR (снимки 6–14):
+//  - «Язык и вокал» — один выбор: если выбран язык, vocal всегда 1; «Без слов» — vocal 0 без языка;
+//  - популярность — null (как сайт) / 0 / 1;
+//  - настроение — строка energy:X,fun:Y; крайности и центр сайт шлёт целыми/короткими (1, 0, 0.5, 0.99);
+//  - жанры — массив {name, type:'LVL1'}; не отмечено ничего — поле не шлём.
 Zvuk.prototype._getWaveOptions = function () {
   var self = this;
-  var opts = { popular: null, mood: null };
-  var lang = self.config.get('wave_language') || 'foreign';
-  if (lang === 'russian' || lang === 'foreign') { opts.language = lang; }
-  var voc = self.config.get('wave_vocal') || 'instrumental';
-  if (voc === 'vocal') { opts.vocal = 1; }
-  else if (voc === 'instrumental') { opts.vocal = 0; }
-  var mood = self.config.get('wave_mood');
-  if (mood && String(mood).trim()) { opts.mood = String(mood).trim(); }
+  var opts = {};
+  // Язык и вокал — один селектор
+  var lv = self.config.get('wave_langvocal') || 'all';
+  if (lv === 'foreign') { opts.language = 'foreign'; opts.vocal = 1; }
+  else if (lv === 'russian') { opts.language = 'russian'; opts.vocal = 1; }
+  else if (lv === 'instrumental') { opts.vocal = 0; }
+  // Популярность: сайт всегда шлёт поле, null = поведение по умолчанию сайта
+  var pop = self.config.get('wave_popular') || 'null';
+  opts.popular = (pop === '0') ? 0 : (pop === '1') ? 1 : null;
+  // Настроение: пресет или своё значение
+  var mode = self.config.get('wave_mood_mode') || 'neutral';
+  var e = parseFloat(self.config.get('wave_energy')); if (isNaN(e)) { e = 0.5; }
+  var f = parseFloat(self.config.get('wave_fun'));    if (isNaN(f)) { f = 0.5; }
+  if (mode === 'fun') { e = 0.5; f = 1; }
+  else if (mode === 'sad') { e = 0.5; f = 0; }
+  else if (mode === 'energy') { e = 1; f = 0.5; }
+  else if (mode === 'calm') { e = 0; f = 0.5; }
+  else { e = 0.5; f = 0.5; } // neutral
+  // формат как на сайте: без лишних нулей (1, 0.5, 0.99)
+  function fmtWave(v) {
+    var s = (Math.round(v * 100) / 100).toFixed(2);
+    s = s.replace(/\.?0+$/, '');
+    return s;
+  }
+  opts.mood = 'energy:' + fmtWave(e) + ',fun:' + fmtWave(f);
+  // Жанры
+  var chosen = [];
+  WAVE_GENRES.forEach(function (g) {
+    if (self.config.get('wave_g_' + g.name) === true) { chosen.push({ name: g.name, type: 'LVL1' }); }
+  });
+  if (chosen.length > 0) { opts.genre = chosen; }
   return opts;
 };
 

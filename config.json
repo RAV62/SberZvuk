@@ -11,16 +11,68 @@
     "type": "string",
     "value": "RAV62/SberZvuk"
   },
-  "wave_language": {
+  "wave_langvocal": {
     "type": "string",
-    "value": "foreign"
+    "value": "all"
   },
-  "wave_vocal": {
+  "wave_popular": {
     "type": "string",
-    "value": "instrumental"
+    "value": "null"
   },
-  "wave_mood": {
+  "wave_mood_mode": {
     "type": "string",
-    "value": ""
+    "value": "neutral"
+  },
+  "wave_energy": {
+    "type": "string",
+    "value": "0.5"
+  },
+  "wave_fun": {
+    "type": "string",
+    "value": "0.5"
+  },
+  "wave_g_classical": {
+    "type": "boolean",
+    "value": true
+  },
+  "wave_g_easy_listening_ambient": {
+    "type": "boolean",
+    "value": true
+  },
+  "wave_g_electronic": {
+    "type": "boolean",
+    "value": true
+  },
+  "wave_g_folk_world_country": {
+    "type": "boolean",
+    "value": true
+  },
+  "wave_g_hip_hop": {
+    "type": "boolean",
+    "value": true
+  },
+  "wave_g_indie": {
+    "type": "boolean",
+    "value": true
+  },
+  "wave_g_instrumental_acoustic": {
+    "type": "boolean",
+    "value": true
+  },
+  "wave_g_metal": {
+    "type": "boolean",
+    "value": true
+  },
+  "wave_g_pop": {
+    "type": "boolean",
+    "value": true
+  },
+  "wave_g_rock": {
+    "type": "boolean",
+    "value": true
+  },
+  "wave_g_soundtrack": {
+    "type": "boolean",
+    "value": true
   }
 }

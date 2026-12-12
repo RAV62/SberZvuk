@@ -1,6 +1,6 @@
 {
   "name": "zvuk",
-  "version": "0.0.72",
+  "version": "0.0.73",
   "description": "Звук music service for Volumio",
   "main": "index.js",
   "author": "RAV62",
