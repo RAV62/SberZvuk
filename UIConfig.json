@@ -67,20 +67,9 @@
         "data": [
           "wave_langvocal",
           "wave_popular",
-          "wave_mood_mode",
+          "wave_mood",
           "wave_energy",
-          "wave_fun",
-          "wave_g_classical",
-          "wave_g_easy_listening_ambient",
-          "wave_g_electronic",
-          "wave_g_folk_world_country",
-          "wave_g_hip_hop",
-          "wave_g_indie",
-          "wave_g_instrumental_acoustic",
-          "wave_g_metal",
-          "wave_g_pop",
-          "wave_g_rock",
-          "wave_g_soundtrack"
+          "wave_genre"
         ]
       },
       "content": [
@@ -131,132 +120,106 @@
           ]
         },
         {
-          "id": "wave_mood_mode",
+          "id": "wave_mood",
           "type": "select",
           "element": "select",
           "label": "Настроение",
           "value": "neutral",
           "options": [
             {
+              "value": "sad",
+              "label": "Грустное (fun 0)"
+            },
+            {
               "value": "neutral",
-              "label": "Нейтральное (центр, как по умолчанию на сайте)"
+              "label": "Нейтральное (fun 0.5, как по умолчанию на сайте)"
             },
             {
               "value": "fun",
-              "label": "Весёлое"
-            },
-            {
-              "value": "sad",
-              "label": "Грустное"
-            },
-            {
-              "value": "energy",
-              "label": "Энергичное (проверить на живой сборке)"
-            },
-            {
-              "value": "calm",
-              "label": "Спокойное (проверить на живой сборке)"
-            },
-            {
-              "value": "custom",
-              "label": "Своё значение (поля ниже)"
+              "label": "Весёлое (fun 1)"
             }
           ]
         },
         {
           "id": "wave_energy",
-          "type": "text",
-          "element": "input",
-          "label": "Энергия energy: 0–1 (только для «Своё значение»)",
-          "value": "0.5"
+          "type": "select",
+          "element": "select",
+          "label": "Энергия",
+          "value": "neutral",
+          "options": [
+            {
+              "value": "calm",
+              "label": "Спокойное (energy 0)"
+            },
+            {
+              "value": "neutral",
+              "label": "Нейтральное (energy 0.5, как по умолчанию на сайте)"
+            },
+            {
+              "value": "energy",
+              "label": "Энергичное (energy 1)"
+            }
+          ]
         },
         {
-          "id": "wave_fun",
-          "type": "text",
-          "element": "input",
-          "label": "Веселье fun: 0–1 (только для «Своё значение»)",
-          "value": "0.5"
-        },
-        {
-          "id": "wave_genres_note",
-          "type": "text",
-          "element": "input",
-          "label": "— Жанры волны (отмечены = в запрос; снять все = поле не шлём) —",
-          "value": "",
-          "hidden": true
-        },
-        {
-          "id": "wave_g_classical",
-          "element": "checkbox",
-          "type": "checkbox",
-          "label": "Классическая",
-          "value": true
-        },
-        {
-          "id": "wave_g_easy_listening_ambient",
-          "element": "checkbox",
-          "type": "checkbox",
-          "label": "Лёгкая музыка / эмбиент",
-          "value": true
-        },
-        {
-          "id": "wave_g_electronic",
-          "element": "checkbox",
-          "type": "checkbox",
-          "label": "Электронная",
-          "value": true
-        },
-        {
-          "id": "wave_g_folk_world_country",
-          "element": "checkbox",
-          "type": "checkbox",
-          "label": "Фолк, мир, кантри",
-          "value": true
-        },
-        {
-          "id": "wave_g_hip_hop",
-          "element": "checkbox",
-          "type": "checkbox",
-          "label": "Хип-хоп",
-          "value": true
-        },
-        {
-          "id": "wave_g_indie",
-          "element": "checkbox",
-          "type": "checkbox",
-          "label": "Инди",
-          "value": true
-        },
-        {
-          "id": "wave_g_instrumental_acoustic",
-          "element": "checkbox",
-          "type": "checkbox",
-          "label": "Инструментальная",
-          "value": true
-        },
-        {
-          "id": "wave_g_metal",
-          "element": "checkbox",
-          "type": "checkbox",
-          "label": "Метал",
-          "value": true
-        },
-        {
-          "id": "wave_g_pop",
-          "element": "checkbox",
-          "type": "checkbox",
-          "label": "Поп",
-          "value": true
-        },
-        {
-          "id": "wave_g_rock",
-          "element": "checkbox",
-          "type": "checkbox",
-          "label": "Рок",
-          "value": true
+          "id": "wave_genre",
+          "type": "select",
+          "element": "select",
+          "label": "Жанр",
+          "value": "all",
+          "options": [
+            {
+              "value": "all",
+              "label": "Все жанры (как на сайте по умолчанию)"
+            },
+            {
+              "value": "classical",
+              "label": "Классическая"
+            },
+            {
+              "value": "easy_listening_ambient",
+              "label": "Лёгкая музыка / эмбиент"
+            },
+            {
+              "value": "electronic",
+              "label": "Электронная"
+            },
+            {
+              "value": "folk_world_country",
+              "label": "Фолк, мир, кантри"
+            },
+            {
+              "value": "hip_hop",
+              "label": "Хип-хоп"
+            },
+            {
+              "value": "indie",
+              "label": "Инди"
+            },
+            {
+              "value": "instrumental_acoustic",
+              "label": "Инструментальная"
+            },
+            {
+              "value": "metal",
+              "label": "Метал"
+            },
+            {
+              "value": "pop",
+              "label": "Поп"
+            },
+            {
+              "value": "rock",
+              "label": "Рок"
+            },
+            {
+              "value": "soundtrack",
+              "label": "Саундтреки"
+            }
+          ]
         }
       ],
-      "description": "Фильтры сняты с сайта по HAR. Жанры: отмеченные уходят в запрос; если снять все — поле genre не шлётся вовсе."
+      "description": "Фильтры сняты с сайта по HAR (снимки 6–14). Селектор «Все жанры» повторяет поведение сайта: поле genre не шлётся вовсе. Настроение и Энергия — независимые оси площадки настроения с сайта."
     }
   ]
 }

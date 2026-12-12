@@ -180,7 +180,7 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.72 запущен (персональный поток: фильтры из настроек, Play по папке + дозаправка; параллельная очередь лого)');
+  self.logger.info('ZVUK: плагин v0.0.74 запущен (персональный поток: фильтры из настроек, Play по папке + дозаправка; параллельная очередь лого)');
 
   // v0.0.55: автосейв закладок — раз в 10 с, пишет только при сдвиге позиции
   try { self._bookMarksTick(); } catch (e) {}
@@ -336,32 +336,28 @@ Zvuk.prototype.saveOptions = function (data) {
       var wp = String(readVal(data.wave_popular));
       if (['null', '0', '1'].indexOf(wp) >= 0) { self.config.set('wave_popular', wp); }
     }
-    if (data && data.wave_mood_mode !== undefined) {
-      var mm = readVal(data.wave_mood_mode);
-      if (['neutral', 'fun', 'sad', 'energy', 'calm', 'custom'].indexOf(mm) >= 0) { self.config.set('wave_mood_mode', mm); }
+    // v0.0.74: Настроение, Энергия и Жанр — селекторы
+    if (data && data.wave_mood !== undefined) {
+      var md = readVal(data.wave_mood);
+      if (['sad', 'neutral', 'fun'].indexOf(md) >= 0) { self.config.set('wave_mood', md); }
     }
     if (data && data.wave_energy !== undefined) {
-      var we = parseFloat(readVal(data.wave_energy));
-      if (!isNaN(we)) { self.config.set('wave_energy', String(Math.min(1, Math.max(0, we)))); }
+      var ee = readVal(data.wave_energy);
+      if (['calm', 'neutral', 'energy'].indexOf(ee) >= 0) { self.config.set('wave_energy', ee); }
     }
-    if (data && data.wave_fun !== undefined) {
-      var wf = parseFloat(readVal(data.wave_fun));
-      if (!isNaN(wf)) { self.config.set('wave_fun', String(Math.min(1, Math.max(0, wf)))); }
+    if (data && data.wave_genre !== undefined) {
+      var wg = readVal(data.wave_genre);
+      var gnames = ['all'].concat(WAVE_GENRES.map(function (x) { return x.name; }));
+      if (gnames.indexOf(wg) >= 0) { self.config.set('wave_genre', wg); }
     }
-    WAVE_GENRES.forEach(function (g) {
-      var gkey = 'wave_g_' + g.name;
-      if (data && data[gkey] !== undefined) {
-        var gv = readVal(data[gkey]);
-        self.config.set(gkey, (gv === true || gv === 'true'));
-      }
-    });
     self.token = self.config.get('token') || null;
     self.logger.info('ZVUK: options saved, token set: ' + (self.token ? 'yes' : 'no') +
       ', quality: ' + self.config.get('quality') +
       ', langvocal: ' + self.config.get('wave_langvocal') +
       ', popular: ' + self.config.get('wave_popular') +
-      ', mood: ' + self.config.get('wave_mood_mode') +
-      '(' + self.config.get('wave_energy') + '/' + self.config.get('wave_fun') + ')');
+      ', mood: ' + self.config.get('wave_mood') +
+      ', energy: ' + self.config.get('wave_energy') +
+      ', genre: ' + self.config.get('wave_genre'));
 
     // Тост: подтверждение сохранения
     self.commandRouter.pushToastMessage('success', 'Звук',
@@ -968,15 +964,14 @@ Zvuk.prototype._getWaveOptions = function () {
   // Популярность: сайт всегда шлёт поле, null = поведение по умолчанию сайта
   var pop = self.config.get('wave_popular') || 'null';
   opts.popular = (pop === '0') ? 0 : (pop === '1') ? 1 : null;
-  // Настроение: пресет или своё значение
-  var mode = self.config.get('wave_mood_mode') || 'neutral';
-  var e = parseFloat(self.config.get('wave_energy')); if (isNaN(e)) { e = 0.5; }
-  var f = parseFloat(self.config.get('wave_fun'));    if (isNaN(f)) { f = 0.5; }
-  if (mode === 'fun') { e = 0.5; f = 1; }
-  else if (mode === 'sad') { e = 0.5; f = 0; }
-  else if (mode === 'energy') { e = 1; f = 0.5; }
-  else if (mode === 'calm') { e = 0; f = 0.5; }
-  else { e = 0.5; f = 0.5; } // neutral
+  // v0.0.74: Настроение и Энергия — два селектора по три позиции (оси площадки настроения сайта)
+  // Дефолты зашиты в код: обновление по кнопке не переносит config.json, форма не должна остаться пустой
+  var MOOD_F   = { sad: 0, neutral: 0.5, fun: 1 };
+  var ENERGY_E = { calm: 0, neutral: 0.5, energy: 1 };
+  var mSel = self.config.get('wave_mood');
+  var f = MOOD_F[mSel]; if (f === undefined) { f = 0.5; }
+  var eSel = self.config.get('wave_energy');
+  var e = ENERGY_E[eSel]; if (e === undefined) { e = 0.5; }
   // формат как на сайте: без лишних нулей (1, 0.5, 0.99)
   function fmtWave(v) {
     var s = (Math.round(v * 100) / 100).toFixed(2);
@@ -984,12 +979,12 @@ Zvuk.prototype._getWaveOptions = function () {
     return s;
   }
   opts.mood = 'energy:' + fmtWave(e) + ',fun:' + fmtWave(f);
-  // Жанры
-  var chosen = [];
-  WAVE_GENRES.forEach(function (g) {
-    if (self.config.get('wave_g_' + g.name) === true) { chosen.push({ name: g.name, type: 'LVL1' }); }
-  });
-  if (chosen.length > 0) { opts.genre = chosen; }
+  // v0.0.74: Жанры — один селектор; 'all' = поле genre не шлём (как на сайте по умолчанию)
+  var gs = self.config.get('wave_genre') || 'all';
+  if (gs !== 'all') {
+    var gi = WAVE_GENRES.filter(function (x) { return x.name === gs; })[0];
+    if (gi) { opts.genre = [{ name: gi.name, type: 'LVL1' }]; }
+  }
   return opts;
 };
 
