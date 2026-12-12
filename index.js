@@ -26,8 +26,9 @@ const Q_STREAM = 'query getMedia($ids: [ID!]!) { getTracks(ids: $ids) { id strea
 // v0.0.15: синтез-плейлисты — потоки, которые Звук собирает сам (среди них и персональный)
 const Q_SYNTH = 'query getSynth($ids: [ID!]!) { synthesisPlaylist(ids: $ids) { id tracks { id } } }';
 const SYNTH_IDS = ['1', '2', '3', '4', '5', '6'];
-const Q_PERSONAL_WAVE = 'query getPersonalWave($contentInput: PersonalWaveContentInput, $first: PositiveInt! = 2, $options: PersonalWaveOptions, $waveInput: WaveInput, $waveSrc: MagicSource) { personalWaveContent(contentInput: $contentInput, first: $first, options: $options, waveInput: $waveInput, waveSrc: $waveSrc) { id title duration artists { title } release { title } } }'; // v0.0.68: персональный поток — тот же запрос, что делает сайт (проверен с Малины, HTTP 200)
-const WAVE_BATCH = 10; // v0.0.68: размер порции потока
+// v0.0.69: персональный поток — запрос, проверенный с устройства (HTTP 200)
+const Q_PERSONAL_WAVE = 'query getPersonalWave($contentInput: PersonalWaveContentInput, $first: PositiveInt! = 2, $options: PersonalWaveOptions, $waveInput: WaveInput, $waveSrc: MagicSource) { personalWaveContent(contentInput: $contentInput, first: $first, options: $options, waveInput: $waveInput, waveSrc: $waveSrc) { id title duration artists { title } release { title } } }';
+const WAVE_BATCH = 10; // размер порции персонального потока
 // v0.0.56: заголовки строк запуска книги
 var BOOK_RESUME_TITLE = 'Продолжить с закладки';
 var BOOK_START_TITLE = 'Начать с начала';
@@ -106,11 +107,10 @@ function Zvuk(context) {
   self._marksTimer = null;
   self._marksCleanupTimer = null;
   self._pendingBookSeek = null; // { chapterId, seek, saved, rollback }
-  // v0.0.68: персональный поток — активен, пока играет очередь из wave
+  // v0.0.69: персональный поток — активен, пока играет очередь из wave
   self._waveActive = false;
   self._waveRefilling = false;
-  self._wavePlayed = {};  // уже сыгранные id треков волны — против повторов между порциями
-  self._waveShown = [];   // id треков текущего списка волны — тап по ним включает дозаправку
+  self._waveSeen = {}; // исполненные id — против повторов между порциями
 }
 
 Zvuk.prototype.getConfigurationFiles = function () {
@@ -165,7 +165,7 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.60 запущен (мост книг: строка-ссылка + реестр глав; закладки книг + строки запуска; независимая загрузка + атомарные записи)');
+  self.logger.info('ZVUK: плагин v0.0.69 запущен (персональный поток: тап сразу треки, Play по папке + дозаправка; параллельная очередь лого)');
 
   // v0.0.55: автосейв закладок — раз в 10 с, пишет только при сдвиге позиции
   try { self._bookMarksTick(); } catch (e) {}
@@ -902,24 +902,26 @@ Zvuk.prototype._getSynthTracks = function (synthId) {
 
 // ---------- Воспроизведение ----------
 
-// id трека из service-ссылки
-// v0.0.68: персональный поток — порция треков, как на сайте
+// v0.0.69: персональный поток — порция треков (как на сайте Звука)
 Zvuk.prototype._getPersonalWave = function (first) {
   var self = this;
+  var f = first || WAVE_BATCH;
   return self._gql(Q_PERSONAL_WAVE, 'getPersonalWave', {
     waveSrc: 'AMAZME',
-    first: first || WAVE_BATCH,
+    first: f,
     options: { popular: null, mood: 'energy:0.49,fun:0.49', language: 'russian', vocal: 1 }
   }).then(function (data) {
-    var rows = (data && data.personalWaveContent) || [];
-    var ids = rows.map(function (t) { return String(t.id); });
-    if (!ids.length) { throw new Error('Звук: персональный поток вернул пусто'); }
-    self._waveShown = ids; // тап по треку из списка волны тоже включает дозаправку
-    return self._getTracksMeta(ids);
+    var rows = data.personalWaveContent || [];
+    if (!rows.length) { throw new Error('Звук: персональный поток вернул пусто'); }
+    // отсеиваем уже исполненные в этой сессии потока
+    var fresh = rows.filter(function (t) { return !self._waveSeen[String(t.id)]; });
+    if (!fresh.length) { self._waveSeen = {}; fresh = rows; } // всё уже играли — сброс памяти
+    fresh.forEach(function (t) { self._waveSeen[String(t.id)] = true; });
+    return self._getTracksMeta(fresh.map(function (t) { return String(t.id); }));
   });
 };
 
-// v0.0.68: дозаправка очереди потока — когда до конца очереди остался один трек
+// v0.0.69: дозаправка очереди потока — когда до конца очереди остался один трек
 Zvuk.prototype._waveTick = function (state) {
   var self = this;
   if (!self._waveActive || self._waveRefilling) { return; }
@@ -933,29 +935,21 @@ Zvuk.prototype._waveTick = function (state) {
     self.logger.info('ZVUK: wave — дозаправка очереди (осталось ' + (q.length - pos - 1) + ')');
     self._getPersonalWave(WAVE_BATCH)
       .then(function (items) {
-        // повторы между порциями не доливаем; если сервер вернул только сыгранное — сбрасываем память
-        var fresh = items.filter(function (i) {
-          var m = /zvuk\/track\/(\d+)/.exec(i.uri || '');
-          return m && !self._wavePlayed[m[1]];
-        });
-        if (!fresh.length) { self._wavePlayed = {}; fresh = items; }
-        fresh.forEach(function (i) {
-          var m = /zvuk\/track\/(\d+)/.exec(i.uri || '');
-          if (m) { self._wavePlayed[m[1]] = true; }
-        });
+        items.forEach(function (i) { self._rememberMeta(i); });
         var cr = self.commandRouter;
         var add = null;
-        if (typeof cr.addQueueItems === 'function') { add = cr.addQueueItems(fresh); }
-        else if (sm && typeof sm.addQueueItems === 'function') { add = sm.addQueueItems(fresh); }
+        if (typeof cr.addQueueItems === 'function') { add = cr.addQueueItems(items); }
+        else if (sm && typeof sm.addQueueItems === 'function') { add = sm.addQueueItems(items); }
         if (!add) { self.logger.warn('ZVUK: wave — addQueueItems не найден'); return libQ.resolve(); }
         return add;
       })
       .then(function () { self.logger.info('ZVUK: wave — порция долита в очередь'); })
       .fail(function (e) { self.logger.error('ZVUK: wave дозаправка: ' + e); })
-      .fin(function () { self._waveRefilling = false; });
+      .done(function () { self._waveRefilling = false; });
   } catch (e) { self._waveRefilling = false; }
 };
 
+// id трека из service-ссылки
 Zvuk.prototype._trackIdFromUri = function (uri) {
   if (typeof uri !== 'string') { return null; }
   var m = uri.match(/^zvuk\/track\/(\d+)/);
@@ -985,13 +979,11 @@ Zvuk.prototype.explodeUri = function (uri) {
     uri = web;
   }
 
-  // v0.0.68: всё, кроме самого потока, глушит дозаправку (трек волны включит её ниже)
-  if (uri !== 'zvuk/wave/play' && uri !== 'zvuk/wave') { self._waveActive = false; }
+  // v0.0.69: не-wave запуск глушит дозаправку потока
+  if (uri !== 'zvuk/wave/play') { self._waveActive = false; }
 
   if (self._trackIdFromUri(uri)) {
     var tid = self._trackIdFromUri(uri);
-    // v0.0.68: трек из списка волны — дозаправка остаётся включённой
-    if ((self._waveShown || []).indexOf(String(tid)) >= 0) { self._waveActive = true; }
     if (self._metaCache[tid]) {
       self._applyBookMeta(self._metaCache[tid]);
       defer.resolve([self._metaCache[tid]]);
@@ -1073,10 +1065,10 @@ Zvuk.prototype.explodeUri = function (uri) {
         defer.resolve(items);
       })
       .fail(function (e) { defer.reject(e); });
-  } else if (uri === 'zvuk/wave' || uri === 'zvuk/wave/play') {
-    // v0.0.68: персональный поток — порция наливается в очередь, дальше дозаправка сама
+  } else if (uri === 'zvuk/wave/play') {
+    // v0.0.69: запуск персонального потока — порция наливается в очередь, дальше дозаправка сама
     self._waveActive = true;
-    self._wavePlayed = {};
+    self._waveSeen = {}; // новая сессия потока — память повторов сбрасывается
     self._getPersonalWave(WAVE_BATCH)
       .then(function (items) {
         items.forEach(function (i) { self._rememberMeta(i); });
@@ -1245,7 +1237,7 @@ Zvuk.prototype.clearAddPlayTrack = function (cmd) {
 Zvuk.prototype._playRadio = function (track, defer) {
   var self = this;
   var rid = track.uri.replace('zvuk/radio/', '');
-  self._waveActive = false; // v0.0.68: радио глушит дозаправку потока
+  self._waveActive = false; // v0.0.69: радио глушит дозаправку потока
 
   self.radio.loadCatalog().then(function (cat) {
     var st = null;
@@ -1653,9 +1645,8 @@ Zvuk.prototype._installStateFilter = function () {
       var args = Array.prototype.slice.call(arguments);
       if (args.length && args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])) {
         args[0] = self._fixState(args[0], layer);
-        // v0.0.68: дозаправка очереди персонального потока
-        try { if (args[0] && args[0].status === 'play') { self._waveTick(args[0]); } } catch (e) {}
       }
+      try { if (args[0] && args[0].status === 'play') { self._waveTick(args[0]); } } catch (e) {}
       return orig.apply(null, args);
     };
   }
@@ -2054,7 +2045,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
         });
       });
   } else if (uri === 'zvuk/wave') {
-    // v0.0.68: тап по «Мой поток» — сразу треки персональной волны (папок-посредников больше нет)
+    // v0.0.69: тап по «Мой поток» — сразу треки персонального потока
     self._getPersonalWave(WAVE_BATCH)
       .then(function (items) {
         items.forEach(function (i) { self._rememberMeta(i); });

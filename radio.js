@@ -33,10 +33,10 @@ function Radio(logger, plugin) {
   // v0.0.64: конвейер белой подложки — локальные лого в icons/
   this.iconsDir = path.join(__dirname, 'icons');
   this.logoQueue = [];
-  this.logoActive = 0; // v0.0.68: параллельная очередь лого — до 4 одновременно
+  this.logoActive = 0; // v0.0.69: параллельный конвейер — до 4 одновременно
   this.logoDirty = false;
   // v0.0.39: отпечаток версии — мгновенно видно, какая сборка на устройстве
-  this.logger.info('ZVUK-RADIO: модуль v0.0.68 (каталог fm + digital, белая подложка логотипов, параллельная очередь лого)')
+  this.logger.info('ZVUK-RADIO: модуль v0.0.69 (каталог fm + digital, белая подложка логотипов; параллельная очередь лого)')
 }
 
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -308,18 +308,18 @@ Radio.prototype._ensureLogoBg = function () {
 
 Radio.prototype._logoPump = function () {
   var self = this;
-  var CONCURRENCY = 4; // v0.0.68: параллельная очередь лого — до 4 одновременно
+  var CONCURRENCY = 4; // v0.0.69: до 4 подложек выкачиваются одновременно
   while ((self.logoActive || 0) < CONCURRENCY) {
     var st = self.logoQueue.shift();
     if (!st) { break; }
-    self.logoActive = (self.logoActive || 0) + 1;
-    (function (st) {
-      self._logoProcess(st).then(function () {
-        st.logoBgDone = true;
+    (function (item) {
+      self.logoActive = (self.logoActive || 0) + 1;
+      self._logoProcess(item).then(function () {
+        item.logoBgDone = true;
         self.logoDirty = true;
       }).catch(function (e) {
-        st.logoBgDone = true; // повтор попытки — в следующей сессии/после перезапуска
-        self.logger.info('ZVUK-RADIO: подложка не удалась для «' + (st.name || st.id) + '»: ' + (e && e.message ? e.message : e));
+        item.logoBgDone = true; // повтор попытки — в следующей сессии/после перезапуска
+        self.logger.info('ZVUK-RADIO: подложка не удалась для «' + (item.name || item.id) + '»: ' + (e && e.message ? e.message : e));
       }).then(function () {
         self.logoActive = Math.max(0, (self.logoActive || 0) - 1);
         if (!self.logoQueue.length && !self.logoActive && self.logoDirty) {
