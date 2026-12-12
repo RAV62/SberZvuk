@@ -233,100 +233,94 @@ Zvuk.prototype.onStop = function () {
 Zvuk.prototype.getUIConfig = function () {
   var self = this;
   var defer = libQ.defer();
-  var lang_code = self.commandRouter.sharedVars.get('language_code');
 
-  self.commandRouter.i18nJson(__dirname + '/i18n/strings_' + lang_code + '.json',
-    __dirname + '/i18n/strings_en.json',
-    __dirname + '/UIConfig.json',
-    self,
-    function () { return self.config; },
-    function () { return { lang: lang_code }; })
-    .then(function (uiconf) {
-      try {
-        // v0.0.11: живой статус токена и качества в описании первой секции
-        var token = self.config.get('token');
-        var tokenPhrase = token
-          ? 'Токен загружен.'
-          : 'Загрузите токен: скопируйте его со страницы zvuk.com/api/tiny/profile и вставьте в поле ниже.';
-        var q = self.config.get('quality');
-        var qLabels = { mid: 'Mid — 128 kbps', high: 'High — 320 kbps', flac: 'Flac — без потерь (нужна подписка)' };
-        var qualityPhrase = q ? ('Выбрано качество: ' + (qLabels[q] || q) + '.') : 'Выберите качество.';
-        if (uiconf.sections && uiconf.sections.length > 0) {
-          uiconf.sections[0].description = tokenPhrase + ' ' + qualityPhrase;
-          if (token) {
-            var content = uiconf.sections[0].content || [];
-            content.forEach(function (item) { if (item && item.id === 'token') { item.hidden = true; } });
-            content.push({
-              id: 'clearToken',
-              type: 'button',
-              element: 'button',
-              label: 'Стереть токен',
-              onClick: { type: 'plugin', endpoint: 'music_service/zvuk', method: 'clearToken' }
-            });
-            uiconf.sections[0].content = content;
+  // v0.0.80: схема из рабочего плагина «Мои радио» — форма читается напрямую,
+  // без i18nJson: значения полей расставляет сам плагин. Селекторам —
+  // объект-вариант {value, label}, выключателям — булево.
+  var uiconf;
+  try {
+    uiconf = JSON.parse(fs.readFileSync(path.join(__dirname, 'UIConfig.json'), 'utf8'));
+  } catch (e) {
+    uiconf = { id: 'zvuk', name: 'Звук', description: 'Каталог Звук для Volumio', sections: [] };
+  }
+
+  try {
+    // v0.0.11: живой статус токена и качества в описании первой секции
+    var token = self.config.get('token');
+    var tokenPhrase = token
+      ? 'Токен загружен.'
+      : 'Загрузите токен: скопируйте его со страницы zvuk.com/api/tiny/profile и вставьте в поле ниже.';
+    var q = self.config.get('quality');
+    var qLabels = { mid: 'Mid — 128 kbps', high: 'High — 320 kbps', flac: 'Flac — без потерь (нужна подписка)' };
+    var qualityPhrase = q ? ('Выбрано качество: ' + (qLabels[q] || q) + '.') : 'Выберите качество.';
+    if (uiconf.sections && uiconf.sections.length > 0) {
+      uiconf.sections[0].description = tokenPhrase + ' ' + qualityPhrase;
+      if (token) {
+        var content = uiconf.sections[0].content || [];
+        content.forEach(function (item) { if (item && item.id === 'token') { item.hidden = true; } });
+        content.push({
+          id: 'clearToken',
+          type: 'button',
+          element: 'button',
+          label: 'Стереть токен',
+          onClick: { type: 'plugin', endpoint: 'music_service/zvuk', method: 'clearToken' }
+        });
+        uiconf.sections[0].content = content;
+      }
+    }
+    // v0.0.11: секция «Обновления»
+    var sections = uiconf.sections || [];
+    var hasUpdates = sections.some(function (s) { return s && s.id === 'zvuk_updates'; });
+    if (!hasUpdates) {
+      uiconf.sections.push({
+        id: 'zvuk_updates',
+        label: 'Обновления',
+        description: self._updatesDescription(),
+        content: [
+          {
+            id: 'checkUpdates',
+            type: 'button',
+            element: 'button',
+            label: 'Проверить обновления',
+            onClick: { type: 'plugin', endpoint: 'music_service/zvuk', method: 'checkForUpdate' }
+          },
+          {
+            id: 'updateRestart',
+            type: 'button',
+            element: 'button',
+            label: 'Обновить и перезапустить',
+            onClick: { type: 'plugin', endpoint: 'music_service/zvuk', method: 'updateAndRestart' }
+          }
+        ]
+      });
+    }
+    // v0.0.80: подстановка сохранённых значений — селекторы объектом-вариантом,
+    // совпавшая опция ищется по строковому сравнению значения
+    var selectIds = { quality: 1, wave_langvocal: 1, wave_popular: 1, wave_mood: 1, wave_energy: 1 };
+    uiconf.sections.forEach(function (sec) {
+      (sec.content || []).forEach(function (item) {
+        if (!item || !item.id) return;
+        if (selectIds[item.id]) {
+          var stored = self.config.get(item.id);
+          var opts = item.options || [];
+          var found = null;
+          for (var i = 0; i < opts.length; i++) {
+            if (String(opts[i].value) === String(stored)) { found = opts[i]; break; }
+          }
+          if (found) { item.value = { value: found.value, label: found.label }; }
+        } else if (item.id.indexOf('wave_g_') === 0) {
+          var sv = self.config.get(item.id);
+          // ключа нет в конфиге — оставляем статический дефолт формы
+          if (sv !== undefined) {
+            item.value = (sv === true || sv === 'true' || sv === 1 || sv === '1');
           }
         }
-        // v0.0.11: секция «Обновления»
-        var sections = uiconf.sections || [];
-        var hasUpdates = sections.some(function (s) { return s && s.id === 'zvuk_updates'; });
-        if (!hasUpdates) {
-          uiconf.sections.push({
-            id: 'zvuk_updates',
-            label: 'Обновления',
-            description: self._updatesDescription(),
-            content: [
-              {
-                id: 'checkUpdates',
-                type: 'button',
-                element: 'button',
-                label: 'Проверить обновления',
-                onClick: { type: 'plugin', endpoint: 'music_service/zvuk', method: 'checkForUpdate' }
-              },
-              {
-                id: 'updateRestart',
-                type: 'button',
-                element: 'button',
-                label: 'Обновить и перезапустить',
-                onClick: { type: 'plugin', endpoint: 'music_service/zvuk', method: 'updateAndRestart' }
-              }
-            ]
-          });
-        }
-        // v0.0.79: подстановка сохранённых значений в форму
-        // Для select Volumio ждёт value в виде объекта-варианта {value, label}
-        // (офиц. документация, пример kernel_profile), для switch — булево напрямую
-        var waveIds = ['quality', 'wave_langvocal', 'wave_popular', 'wave_mood', 'wave_energy',
-          'wave_g_classical', 'wave_g_easy_listening_ambient', 'wave_g_electronic',
-          'wave_g_folk_world_country', 'wave_g_hip_hop', 'wave_g_indie',
-          'wave_g_instrumental_acoustic', 'wave_g_metal', 'wave_g_pop', 'wave_g_rock',
-          'wave_g_soundtrack'];
-        uiconf.sections.forEach(function (sec) {
-          (sec.content || []).forEach(function (item) {
-            if (!item || waveIds.indexOf(item.id) < 0) { return; }
-            var stored = self.config.get(item.id);
-            if (stored === undefined || stored === null || stored === '') { return; }
-            if (item.element === 'select') {
-              var sv = (typeof stored === 'object' && stored !== null)
-                ? (stored.value !== undefined && stored.value !== null ? stored.value : '')
-                : stored;
-              var matched = null;
-              (item.options || []).forEach(function (o) {
-                if (matched === null && String(o.value) === String(sv)) { matched = o; }
-              });
-              if (matched) { item.value = { value: matched.value, label: matched.label }; }
-            } else {
-              item.value = stored;
-            }
-          });
-        });
-      } catch (e) {
-        self.logger.error('ZVUK: uiconf decorate failed: ' + e);
-      }
-      defer.resolve(uiconf);
-    })
-    .fail(function (e) {
-      defer.reject(new Error(e));
+      });
     });
+  } catch (e) {
+    self.logger.error('ZVUK: uiconf decorate failed: ' + e);
+  }
+  defer.resolve(uiconf);
 
   return defer.promise;
 };
