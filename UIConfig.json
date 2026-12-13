@@ -265,6 +265,58 @@
     }
    ],
    "description": "Фильтры сняты с сайта по HAR (снимки 6–14). Селектор «Все жанры» повторяет поведение сайта: поле genre не шлётся вовсе. Настроение и Энергия — независимые оси площадки настроения с сайта."
+  },
+  {
+   "id": "section_streams",
+   "element": "section",
+   "label": "Управление потоками",
+   "icon": "fa-list",
+   "onSave": {
+    "type": "controller",
+    "endpoint": "music_service/zvuk",
+    "method": "saveOptions"
+   },
+   "saveButton": {
+    "label": "Сохранить",
+    "data": [
+     "streams_new_name",
+     "streams_del",
+     "streams_del_confirm"
+    ]
+   },
+   "content": [
+    {
+     "id": "streams_new_name",
+     "type": "text",
+     "element": "input",
+     "label": "Название нового потока",
+     "value": ""
+    },
+    {
+     "id": "streams_del",
+     "type": "select",
+     "element": "select",
+     "label": "Удалить поток",
+     "value": {
+      "value": "",
+      "label": "Не удалять"
+     },
+     "options": [
+      {
+       "value": "",
+       "label": "Не удалять"
+      }
+     ]
+    },
+    {
+     "id": "streams_del_confirm",
+     "type": "boolean",
+     "element": "switch",
+     "label": "Подтверждаю удаление",
+     "value": false
+    }
+   ],
+   "description": "Потоков сейчас: 1. Активный: «Поток 1». Введите название и нажмите «Сохранить», чтобы добавить поток; выберите поток и включите подтверждение, чтобы удалить. Последний поток удалить нельзя."
   }
  ]
 }
