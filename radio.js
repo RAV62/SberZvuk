@@ -36,7 +36,7 @@ function Radio(logger, plugin) {
   this.logoActive = 0; // v0.0.69: параллельный конвейер — до 4 одновременно
   this.logoDirty = false;
   // v0.0.39: отпечаток версии — мгновенно видно, какая сборка на устройстве
-  this.logger.info('ZVUK-RADIO: модуль v0.0.86 (каталог fm + digital, белая подложка логотипов; параллельная очередь лого)')
+  this.logger.info('ZVUK-RADIO: модуль v0.0.87 (каталог fm + digital, белая подложка логотипов; параллельная очередь лого)')
 }
 
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -266,7 +266,7 @@ Radio.prototype._ensureLogoBg = function () {
   var stamp = path.join(self.iconsDir, '.bgver');
   var stampVer = '';
   try { stampVer = fs.readFileSync(stamp, 'utf8').trim(); } catch (e) {}
-  if (stampVer !== '0.0.86') {
+  if (stampVer !== '0.0.87') {
     var stale = 0;
     try {
       var files = fs.readdirSync(self.iconsDir);
@@ -280,8 +280,8 @@ Radio.prototype._ensureLogoBg = function () {
       var s0 = self.catalog[j];
       if (s0) { s0.logoBgDone = false; s0.logoBgKey = null; if (s0.logoCdn) { s0.logo = s0.logoCdn; } }
     }
-    try { fs.writeFileSync(stamp, '0.0.86'); } catch (e) {}
-    if (stale) { self.logger.info('ZVUK-RADIO: устаревших лого удалено: ' + stale + ' — пересборка с подложкой 0.0.86'); }
+    try { fs.writeFileSync(stamp, '0.0.87'); } catch (e) {}
+    if (stale) { self.logger.info('ZVUK-RADIO: устаревших лого удалено: ' + stale + ' — пересборка с подложкой 0.0.87'); }
   }
   var added = 0;
   var cat = self.catalog;
@@ -384,7 +384,7 @@ Radio.prototype._logoProcess = function (st) {
         '-loglevel', 'error', '-y',
         '-f', 'lavfi', '-i', 'color=c=white:s=300x300',
         '-i', tmpIn,
-        '-filter_complex', '[1:v]scale=280:280:force_original_aspect_ratio=decrease,eq=brightness=0.10[lg];[0:v][lg]overlay=(W-w)/2:(H-h)/2',
+        '-filter_complex', '[1:v]scale=280:280:force_original_aspect_ratio=decrease[lg];[0:v][lg]overlay=(W-w)/2:(H-h)/2',
         '-frames:v', '1',
         '-f', 'image2',
         tmpOut
