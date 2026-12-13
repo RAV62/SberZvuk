@@ -126,6 +126,8 @@ function Zvuk(context) {
   self._waveActive = false;
   self._waveRefilling = false;
   self._waveSeen = {}; // исполненные id — против повторов между порциями
+  // v0.0.92: индекс воспроизводимого потока — волна играет папку, а не всегда активный
+  self._wavePlayingIdx = null;
 }
 
 Zvuk.prototype.getConfigurationFiles = function () {
@@ -180,7 +182,7 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.91 запущен (мультипоток: кнопки «Настроить поток» — редактор каждого потока, фильтры к выбранному)');
+  self.logger.info('ZVUK: плагин v0.0.92 запущен (мультипоток: волна играет поток своей папки — свой набор фильтров, дозаправка продолжает его)');
   // v0.0.82: хранилище потоков — миграция текущей волны в «Поток 1» при первом запуске
   try { self._streamsMigrate(); var _sa = self._streamsGetActive(); self.logger.info('ZVUK: активный поток: ' + (_sa && _sa.name ? _sa.name : 'Поток 1')); } catch (e) { self.logger.error('ZVUK: старт потоков: ' + e); }
 
@@ -1090,12 +1092,16 @@ Zvuk.prototype._getSynthTracks = function (synthId) {
 //  - популярность — null (как сайт) / 0 / 1;
 //  - настроение — строка energy:X,fun:Y; крайности и центр сайт шлёт целыми/короткими (1, 0, 0.5, 0.99);
 //  - жанры — массив {name, type:'LVL1'}; не отмечено ничего — поле не шлём.
-Zvuk.prototype._getWaveOptions = function () {
+Zvuk.prototype._getWaveOptions = function (streamIdx) {
   var self = this;
   var opts = {};
-  // v0.0.82: фильтры берём из активного потока хранилища; старые ключи wave_* — резерв
+  // v0.0.92: фильтры — из указанного потока; без индекса — из активного (старые ключи wave_* — резерв)
   var st = null;
-  try { st = self._streamsGetActive(); } catch (e) { st = null; }
+  if (streamIdx !== undefined && streamIdx !== null && isFinite(Number(streamIdx))) {
+    var sd = self._streamsLoad() || self._streamsMigrate();
+    if (sd && sd.streams[Number(streamIdx)]) { st = sd.streams[Number(streamIdx)]; }
+  }
+  if (!st) { try { st = self._streamsGetActive(); } catch (e) { st = null; } }
   function g(key, def) {
     if (st && st[key] !== undefined && st[key] !== null && st[key] !== '') { return st[key]; }
     var v = self.config.get('wave_' + key);
@@ -1131,10 +1137,10 @@ Zvuk.prototype._getWaveOptions = function () {
   return opts;
 };
 
-Zvuk.prototype._getPersonalWave = function (first) {
+Zvuk.prototype._getPersonalWave = function (first, streamIdx) {
   var self = this;
   var f = first || WAVE_BATCH;
-  var opts = self._getWaveOptions();
+  var opts = self._getWaveOptions(streamIdx);
   self.logger.info('ZVUK: wave — порция ' + f + ', фильтры: ' + JSON.stringify(opts));
   return self._gql(Q_PERSONAL_WAVE, 'getPersonalWave', {
     waveSrc: 'AMAZME',
@@ -1163,7 +1169,7 @@ Zvuk.prototype._waveTick = function (state) {
     if (q.length - (pos + 1) > 1) { return; }
     self._waveRefilling = true;
     self.logger.info('ZVUK: wave — дозаправка очереди (осталось ' + (q.length - pos - 1) + ')');
-    self._getPersonalWave(WAVE_BATCH)
+    self._getPersonalWave(WAVE_BATCH, self._wavePlayingIdx)
       .then(function (items) {
         items.forEach(function (i) { self._rememberMeta(i); });
         var cr = self.commandRouter;
@@ -1210,7 +1216,7 @@ Zvuk.prototype.explodeUri = function (uri) {
   }
 
   // v0.0.69: не-wave запуск глушит дозаправку потока
-  if (uri !== 'zvuk/wave/play' && uri !== 'zvuk/wave' && !/^zvuk\/wave\/\d+$/.test(uri)) { self._waveActive = false; }
+  if (uri !== 'zvuk/wave/play' && uri !== 'zvuk/wave' && !/^zvuk\/wave\/\d+$/.test(uri)) { self._waveActive = false; self._wavePlayingIdx = null; } // v0.0.92: уход с волны — сброс потока воспроизведения
 
   if (self._trackIdFromUri(uri)) {
     var tid = self._trackIdFromUri(uri);
@@ -1296,10 +1302,17 @@ Zvuk.prototype.explodeUri = function (uri) {
       })
       .fail(function (e) { defer.reject(e); });
   } else if (uri === 'zvuk/wave/play' || uri === 'zvuk/wave' || /^zvuk\/wave\/\d+$/.test(uri)) {
-    // v0.0.69: запуск персонального потока — порция наливается в очередь, дальше дозаправка сама
+    // v0.0.92: запуск персонального потока — играет поток своей папки (zvuk/wave/N)
+    var _playIdx = (/^zvuk\/wave\/(\d+)$/.exec(uri) || [])[1];
+    _playIdx = (_playIdx === undefined) ? null : parseInt(_playIdx, 10);
     self._waveActive = true;
     self._waveSeen = {}; // новая сессия потока — память повторов сбрасывается
-    self._getPersonalWave(WAVE_BATCH)
+    self._wavePlayingIdx = _playIdx;
+    if (_playIdx !== null) {
+      var _sd = self._streamsLoad() || self._streamsMigrate();
+      if (_sd && _sd.streams[_playIdx] && _sd.active !== _playIdx) { _sd.active = _playIdx; self._streamsSave(_sd); }
+    }
+    self._getPersonalWave(WAVE_BATCH, _playIdx)
       .then(function (items) {
         items.forEach(function (i) { self._rememberMeta(i); });
         defer.resolve(items);
@@ -1467,7 +1480,7 @@ Zvuk.prototype.clearAddPlayTrack = function (cmd) {
 Zvuk.prototype._playRadio = function (track, defer) {
   var self = this;
   var rid = track.uri.replace('zvuk/radio/', '');
-  self._waveActive = false; // v0.0.69: радио глушит дозаправку потока
+  self._waveActive = false; self._wavePlayingIdx = null; // v0.0.69: радио глушит дозаправку потока
 
   self.radio.loadCatalog().then(function (cat) {
     var st = null;
@@ -2424,12 +2437,12 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
     });
   } else if (uri.indexOf('zvuk/wave/') === 0 && /^zvuk\/wave\/\d+$/.test(uri)) {
     // v0.0.88: тап по папке потока — треки этого потока
-    // (источник пока один — персональная волна с настройками активного потока; раздельные источники — в 0.0.90)
+    // (v0.0.92: персональная волна с фильтрами именно этого потока)
     var _stIdx = parseInt(uri.split('/')[2], 10);
     var _stData2 = self._streamsLoad() || self._streamsMigrate();
     var _stName = (_stData2.streams[_stIdx] && _stData2.streams[_stIdx].name) || ('Поток ' + (_stIdx + 1));
     self._waveSeen = {};
-    self._getPersonalWave(WAVE_BATCH)
+    self._getPersonalWave(WAVE_BATCH, _stIdx)
       .then(function (items) {
         items.forEach(function (i) { self._rememberMeta(i); });
         defer.resolve({
