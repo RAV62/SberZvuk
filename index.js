@@ -112,6 +112,9 @@ function Zvuk(context) {
   self._bookChapterPath = '/data/configuration/music_service/zvuk/book_chapters.json';
   self._bookMeta = {};
   self._bookMetaPath = '/data/configuration/music_service/zvuk/book_meta.json';
+  // v0.0.81: хранилище «Моих потоков» — streams.json рядом с конфигом
+  self._streamsPath = '/data/configuration/music_service/zvuk/streams.json';
+  self._streams = null;
   self._bookBridgeActive = false;
   // v0.0.34: последний запущенный трек — резерв опознания для догляда
   self._lastLaunchedTrackId = null;
@@ -176,7 +179,10 @@ Zvuk.prototype.onStart = function () {
 
   self.mpdPlugin = self.commandRouter.pluginManager.getPlugin('music_service', 'mpd');
   self.token = self.config.get('token') || null;
-  self.logger.info('ZVUK: plugin starting, token set: ' + (self.token ? 'yes' : 'no'));
+  // v0.0.81: потоки — чтение хранилища, при первом запуске миграция волны в «Поток 1»
+  self._streamsInit();
+  self.logger.info('ZVUK: plugin starting, token set: ' + (self.token ? 'yes' : 'no') +
+    ', поток: ' + self._activeStream().name);
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
@@ -376,6 +382,22 @@ Zvuk.prototype.saveOptions = function (data) {
         }
       }
     }
+    // v0.0.81: зеркало — сохранённые фильтры волны пишутся и в выбранный поток хранилища
+    try {
+      if (self._streams && self._streams.streams && self._streams.streams.length) {
+        var sst = self._streams.streams[self._streams.active || 0];
+        sst.langvocal = self.config.get('wave_langvocal') || sst.langvocal;
+        sst.popular = self.config.get('wave_popular') || sst.popular;
+        sst.mood = self.config.get('wave_mood') || sst.mood;
+        sst.energy = self.config.get('wave_energy') || sst.energy;
+        WAVE_GENRES.forEach(function (x) {
+          var cv = self.config.get('wave_g_' + x.name);
+          if (cv !== undefined && cv !== null) { sst.genres[x.name] = (cv === true); }
+        });
+        self._streamsSave();
+      }
+    } catch (e2) { self.logger.error('ZVUK: зеркало потоков не сработало: ' + e2); }
+
     self.token = self.config.get('token') || null;
     self.logger.info('ZVUK: options saved, token set: ' + (self.token ? 'yes' : 'no') +
       ', quality: ' + self.config.get('quality') +
@@ -979,24 +1001,69 @@ Zvuk.prototype._getSynthTracks = function (synthId) {
 //  - популярность — null (как сайт) / 0 / 1;
 //  - настроение — строка energy:X,fun:Y; крайности и центр сайт шлёт целыми/короткими (1, 0, 0.5, 0.99);
 //  - жанры — массив {name, type:'LVL1'}; не отмечено ничего — поле не шлём.
+// v0.0.81: «Мои потоки» — streams.json { active, streams: [...] }.
+// Каждый поток — независимый набор фильтров. Новый поток = «чистый лист»:
+// все жанры выключены и все селекторы «По умолчанию» — сайт при этом не фильтрует ничего.
+Zvuk.prototype._streamDefault = function (name) {
+  var genres = {};
+  WAVE_GENRES.forEach(function (x) { genres[x.name] = false; });
+  return { name: name || 'Поток', langvocal: 'all', popular: 'null', mood: 'neutral', energy: 'neutral', genres: genres };
+};
+
+// Разовая миграция: streams.json нет — текущие настройки волны из config.json становятся «Потоком 1»
+Zvuk.prototype._streamsInit = function () {
+  var self = this;
+  var saved = self._loadJsonSafe(self._streamsPath, 'потоки');
+  if (saved && saved.streams && saved.streams.length) {
+    if (typeof saved.active !== 'number' || saved.active < 0 || saved.active >= saved.streams.length) { saved.active = 0; }
+    self._streams = saved;
+    return;
+  }
+  var first = self._streamDefault('Поток 1');
+  first.langvocal = self.config.get('wave_langvocal') || 'all';
+  first.popular = self.config.get('wave_popular') || 'null';
+  first.mood = self.config.get('wave_mood') || 'neutral';
+  first.energy = self.config.get('wave_energy') || 'neutral';
+  WAVE_GENRES.forEach(function (x) {
+    first.genres[x.name] = self.config.get('wave_g_' + x.name) !== false;
+  });
+  self._streams = { active: 0, streams: [first] };
+  self._streamsSave();
+  self.logger.info('ZVUK: миграция потоков — текущая волна сохранена как «Поток 1»');
+};
+
+Zvuk.prototype._streamsSave = function () {
+  var self = this;
+  if (self._streams) { self._atomicWrite(self._streamsPath, JSON.stringify(self._streams)); }
+};
+
+Zvuk.prototype._activeStream = function () {
+  var self = this;
+  if (!self._streams || !self._streams.streams || !self._streams.streams.length) { self._streamsInit(); }
+  var s = self._streams.streams[self._streams.active || 0];
+  return s || self._streamDefault('Поток 1');
+};
+
 Zvuk.prototype._getWaveOptions = function () {
   var self = this;
   var opts = {};
+  // v0.0.81: фильтры читаются из выбранного потока хранилища streams.json
+  var st = self._activeStream();
   // Язык и вокал — один селектор
-  var lv = self.config.get('wave_langvocal') || 'all';
+  var lv = st.langvocal || 'all';
   if (lv === 'foreign') { opts.language = 'foreign'; opts.vocal = 1; }
   else if (lv === 'russian') { opts.language = 'russian'; opts.vocal = 1; }
   else if (lv === 'instrumental') { opts.vocal = 0; }
   // Популярность: сайт всегда шлёт поле, null = поведение по умолчанию сайта
-  var pop = self.config.get('wave_popular') || 'null';
+  var pop = st.popular || 'null';
   opts.popular = (pop === '0') ? 0 : (pop === '1') ? 1 : null;
   // v0.0.74: Настроение и Энергия — два селектора по три позиции (оси площадки настроения сайта)
   // Дефолты зашиты в код: обновление по кнопке не переносит config.json, форма не должна остаться пустой
   var MOOD_F   = { sad: 0, neutral: 0.5, fun: 1 };
   var ENERGY_E = { calm: 0, neutral: 0.5, energy: 1 };
-  var mSel = self.config.get('wave_mood');
+  var mSel = st.mood;
   var f = MOOD_F[mSel]; if (f === undefined) { f = 0.5; }
-  var eSel = self.config.get('wave_energy');
+  var eSel = st.energy;
   var e = ENERGY_E[eSel]; if (e === undefined) { e = 0.5; }
   // формат как на сайте: без лишних нулей (1, 0.5, 0.99)
   function fmtWave(v) {
@@ -1006,7 +1073,7 @@ Zvuk.prototype._getWaveOptions = function () {
   }
   opts.mood = 'energy:' + fmtWave(e) + ',fun:' + fmtWave(f);
   // v0.0.76: Жанры — одиннадцать переключателей; включены все или ни одного — поле genre не шлём (как на сайте по умолчанию)
-  var gOn = WAVE_GENRES.filter(function (x) { return self.config.get('wave_g_' + x.name) !== false; });
+  var gOn = WAVE_GENRES.filter(function (x) { return st.genres && st.genres[x.name] === true; });
   if (gOn.length > 0 && gOn.length < WAVE_GENRES.length) {
     opts.genre = gOn.map(function (x) { return { name: x.name, type: 'LVL1' }; });
   }
@@ -2060,6 +2127,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 type: 'item-no-action',
                 title: 'Избранное',
                 icon: 'fa fa-heart',
+                albumart: '/albumart?sourceicon=music_service/zvuk/icons/favorites.png',
                 uri: 'zvuk/favorites'
               },
               {
@@ -2067,6 +2135,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 type: 'item-no-action',
                 title: 'Плейлисты',
                 icon: 'fa fa-list',
+                albumart: '/albumart?sourceicon=music_service/zvuk/icons/playlists.png',
                 uri: 'zvuk/playlists'
               },
               {
@@ -2074,6 +2143,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 type: 'item-no-action',
                 title: 'Исполнители',
                 icon: 'fa fa-user',
+                albumart: '/albumart?sourceicon=music_service/zvuk/icons/artists.png',
                 uri: 'zvuk/artists'
               },
               {
@@ -2082,6 +2152,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 title: 'Альбомы',
                 // v0.0.25: fa-music — есть в FA4 Volumio, рисуется тем же серым, что соседи
                 icon: 'fa fa-music',
+                albumart: '/albumart?sourceicon=music_service/zvuk/icons/albums.png',
                 uri: 'zvuk/albums'
               },
               {
@@ -2089,6 +2160,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 type: 'item-no-action',
                 title: 'Подкасты',
                 icon: 'fa fa-podcast',
+                albumart: '/albumart?sourceicon=music_service/zvuk/icons/podcasts.png',
                 uri: 'zvuk/podcasts'
               },
               {
@@ -2096,6 +2168,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 type: 'item-no-action',
                 title: 'Книги',
                 icon: 'fa fa-book',
+                albumart: '/albumart?sourceicon=music_service/zvuk/icons/books.png',
                 uri: 'zvuk/books'
               },
               {
@@ -2103,6 +2176,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 type: 'folder',
                 title: 'Радио',
                 icon: 'fa fa-bullhorn',
+                albumart: '/albumart?sourceicon=music_service/zvuk/icons/radio_stations.png',
                 uri: 'zvuk/radio'
               },
               {
@@ -2110,6 +2184,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 type: 'folder',
                 title: 'Мой поток',
                 icon: 'fa fa-rss',
+                albumart: '/albumart?sourceicon=music_service/zvuk/icons/my_streams.png',
                 uri: 'zvuk/wave'
               }
             ]
@@ -2802,7 +2877,13 @@ Zvuk.prototype.updateAndRestart = function () {
 // v0.0.64: иконки докачиваются как бинарники и НЕ критичны для обновления
 Zvuk.prototype._fetchIcons = function (remoteVersion, fetched) {
   var self = this;
-  var icons = ['icons/radio_fm.png', 'icons/radio_digital.png'];
+  // v0.0.81: весь набор иконок докатывается по кнопке обновления
+  var icons = [
+    'icons/zvuk.png', 'icons/my_streams.png', 'icons/radio_stations.png',
+    'icons/radio_fm.png', 'icons/radio_digital.png', 'icons/playlists.png',
+    'icons/podcasts.png', 'icons/albums.png', 'icons/artists.png',
+    'icons/books.png', 'icons/favorites.png'
+  ];
   function next(i) {
     if (i >= icons.length) { self._applyUpdate(remoteVersion, fetched); return; }
     self._rawBin(icons[i]).then(function (buf) {
