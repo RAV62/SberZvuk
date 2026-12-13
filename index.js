@@ -180,7 +180,7 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.89 запущен (мультипоток: панель потоков — добавление и удаление; папки потоков и Play по папке потока)');
+  self.logger.info('ZVUK: плагин v0.0.90 запущен (мультипоток: выбор потока в фильтрах — раздельные настройки; панель потоков без дублей тостов)');
   // v0.0.82: хранилище потоков — миграция текущей волны в «Поток 1» при первом запуске
   try { self._streamsMigrate(); var _sa = self._streamsGetActive(); self.logger.info('ZVUK: активный поток: ' + (_sa && _sa.name ? _sa.name : 'Поток 1')); } catch (e) { self.logger.error('ZVUK: старт потоков: ' + e); }
 
@@ -319,8 +319,40 @@ Zvuk.prototype.getUIConfig = function () {
         }
       });
     });
+    // v0.0.90: выбор потока в секции фильтров — форма показывает настройки выбранного потока
+    var _stSel = self._streamsLoad() || self._streamsMigrate();
+    var _selIdx = Number(self.config.get('wave_stream_sel'));
+    if (!isFinite(_selIdx) || _selIdx < 0 || _selIdx >= _stSel.streams.length) { _selIdx = _stSel.active || 0; }
+    var _selStream = _stSel.streams[_selIdx] || _stSel.streams[0];
+    var _filterMap = { wave_langvocal: 'langvocal', wave_popular: 'popular', wave_mood: 'mood', wave_energy: 'energy' };
+    uiconf.sections.forEach(function (sec) {
+      if (sec && sec.id === 'section_wave') {
+        (sec.content || []).forEach(function (item) {
+          if (!item || !item.id) { return; }
+          if (item.id === 'wave_stream') {
+            item.options = _stSel.streams.map(function (st, si) {
+              return { value: String(si), label: st.name || ('Поток ' + (si + 1)) };
+            });
+            item.value = { value: String(_selIdx), label: (_selStream.name || ('Поток ' + (_selIdx + 1))) };
+          } else if (_filterMap[item.id]) {
+            var _cur = String(_selStream[_filterMap[item.id]] !== undefined ? _selStream[_filterMap[item.id]] : self.config.get(item.id));
+            var _opts = item.options || [];
+            for (var _i = 0; _i < _opts.length; _i++) {
+              if (String(_opts[_i].value) === _cur) { item.value = { value: _opts[_i].value, label: _opts[_i].label }; break; }
+            }
+          } else if (item.id.indexOf('wave_g_') === 0) {
+            var _slug = item.id.slice(7);
+            if (_selStream.genres && _selStream.genres[_slug] !== undefined) {
+              item.value = _selStream.genres[_slug] === true;
+            }
+          }
+        });
+        sec.description = 'Фильтры применяются к потоку «' + (_selStream.name || ('Поток ' + (_selIdx + 1))) +
+          '»: сохранение меняет только его. Активный (играющий) поток остаётся прежним — он указан в разделе «Управление потоками».';
+      }
+    });
     // v0.0.89: панель потоков — динамический список удаления и живое описание
-    var _stData = self._streamsLoad() || self._streamsMigrate();
+    var _stData = _stSel;
     uiconf.sections.forEach(function (sec) {
       if (sec && sec.id === 'section_streams') {
         (sec.content || []).forEach(function (item) {
@@ -396,8 +428,21 @@ Zvuk.prototype.saveOptions = function (data) {
         }
       }
     }
+    // v0.0.90: выбранный поток — фильтры уедут в него, активный (играющий) не меняется
+    var _saveSel = null;
+    if (data && data.wave_stream !== undefined) {
+      var ws = Number(readVal(data.wave_stream));
+      if (isFinite(ws) && ws >= 0) {
+        var _svd = self._streamsLoad() || self._streamsMigrate();
+        if (_svd.streams[ws]) {
+          self.config.set('wave_stream_sel', ws);
+          _saveSel = ws;
+        }
+      }
+    }
     // v0.0.89: панель потоков — добавление и удаление
     var _streamsMsg = '';
+    var _streamsTouched = false;
     if (data && data.streams_new_name !== undefined) {
       var nn = readVal(data.streams_new_name);
       if (String(nn || '').trim()) {
@@ -412,19 +457,20 @@ Zvuk.prototype.saveOptions = function (data) {
         var dConf = data.streams_del_confirm === true || data.streams_del_confirm === 'true' || data.streams_del_confirm === 1 || data.streams_del_confirm === '1';
         if (!dConf) {
           self.commandRouter.pushToastMessage('warning', 'Звук', 'Удаление не подтверждено — включите тумблер «Подтверждаю удаление»');
+          _streamsTouched = true;
         } else {
           var _res = self._streamsRemove(dselS);
-          if (_res.ok) { _streamsMsg = 'Поток «' + _res.name + '» удалён'; }
-          else if (_res.reason === 'last') { self.commandRouter.pushToastMessage('warning', 'Звук', 'Последний поток удалить нельзя'); }
-          else { self.commandRouter.pushToastMessage('warning', 'Звук', 'Поток не найден — обновите страницу настроек'); }
+          if (_res.ok) { _streamsMsg = 'Поток «' + _res.name + '» удалён'; _streamsTouched = true; }
+          else if (_res.reason === 'last') { self.commandRouter.pushToastMessage('warning', 'Звук', 'Последний поток удалить нельзя'); _streamsTouched = true; }
+          else { self.commandRouter.pushToastMessage('warning', 'Звук', 'Поток не найден — обновите страницу настроек'); _streamsTouched = true; }
         }
         self.config.set('streams_del', '');
       }
       self.config.set('streams_del_confirm', false);
     }
-    if (_streamsMsg) { self.commandRouter.pushToastMessage('success', 'Звук', _streamsMsg); }
+    if (_streamsMsg) { self.commandRouter.pushToastMessage('success', 'Звук', _streamsMsg); _streamsTouched = true; }
     // v0.0.82: зеркало — значения настроек едут в активный поток хранилища
-    try { self._streamsMirrorFromConfig(); } catch (e) { self.logger.error('ZVUK: зеркало потоков: ' + e); }
+    try { self._streamsMirrorFromConfig(_saveSel); } catch (e) { self.logger.error('ZVUK: зеркало потоков: ' + e); }
     self.token = self.config.get('token') || null;
     self.logger.info('ZVUK: options saved, token set: ' + (self.token ? 'yes' : 'no') +
       ', quality: ' + self.config.get('quality') +
@@ -434,9 +480,11 @@ Zvuk.prototype.saveOptions = function (data) {
       ', energy: ' + self.config.get('wave_energy') +
       ', genres: ' + WAVE_GENRES.filter(function (x) { return self.config.get('wave_g_' + x.name) !== false; }).map(function (x) { return x.name; }).join(', '));
 
-    // Тост: подтверждение сохранения
-    self.commandRouter.pushToastMessage('success', 'Звук',
-      'Настройки сохранены, токен: ' + (self.token ? 'задан' : 'не задан'));
+    // Тост: подтверждение сохранения — не дублируем тосты потоков
+    if (!_streamsTouched) {
+      self.commandRouter.pushToastMessage('success', 'Звук',
+        'Настройки сохранены, токен: ' + (self.token ? 'задан' : 'не задан'));
+    }
 
     // v0.0.11: обновить описание секции без переоткрытия страницы настроек
     self._pushUIConfig();
@@ -1689,21 +1737,30 @@ Zvuk.prototype._streamsRemove = function (idx) {
   data.streams.splice(i, 1);
   if (data.active >= data.streams.length) { data.active = data.streams.length - 1; }
   else if (i < data.active) { data.active = data.active - 1; }
+  var sel = Number(self.config.get('wave_stream_sel'));
+  if (isFinite(sel) && sel >= 0) {
+    if (sel >= data.streams.length) { sel = data.streams.length - 1; }
+    else if (i < sel) { sel = sel - 1; }
+    self.config.set('wave_stream_sel', sel);
+  }
   self._streamsSave(data);
   self.logger.info('ZVUK: поток «' + name + '» удалён (осталось потоков: ' + data.streams.length + ')');
   return { ok: true, name: name };
 };
 
-// Зеркало настроек: после «Сохранить» значения едут в активный поток
-Zvuk.prototype._streamsMirrorFromConfig = function () {
+// Зеркало настроек: после «Сохранить» значения едут в указанный поток
+// (v0.0.90: без аргумента — в активный; с индексом — в выбранный в фильтрах)
+Zvuk.prototype._streamsMirrorFromConfig = function (targetIdx) {
   var self = this;
   var data = self._streamsLoad();
   if (!data) { return; }
-  var cur = data.streams[data.active];
+  var t = data.active;
+  if (typeof targetIdx === 'number' && isFinite(targetIdx) && targetIdx >= 0 && data.streams[targetIdx]) { t = targetIdx; }
+  var cur = data.streams[t];
   if (!cur) { return; }
   var fresh = self._streamFromConfig(cur.name);
   if (JSON.stringify(fresh) !== JSON.stringify(cur)) {
-    data.streams[data.active] = fresh;
+    data.streams[t] = fresh;
     self._streamsSave(data);
     self.logger.info('ZVUK: поток «' + cur.name + '» обновлён из настроек');
   }

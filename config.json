@@ -27,6 +27,10 @@
   "type": "string",
   "value": "neutral"
  },
+ "wave_stream_sel": {
+  "type": "number",
+  "value": 0
+ },
  "wave_g_classical": {
   "type": "boolean",
   "value": true
