@@ -180,7 +180,7 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.83 запущен (потоки: хранилище streams.json, Play по папке + дозаправка; параллельная очередь лого)');
+  self.logger.info('ZVUK: плагин v0.0.84 запущен (потоки: хранилище streams.json, Play по папке + дозаправка; параллельная очередь лого)');
   // v0.0.82: хранилище потоков — миграция текущей волны в «Поток 1» при первом запуске
   try { self._streamsMigrate(); var _sa = self._streamsGetActive(); self.logger.info('ZVUK: активный поток: ' + (_sa && _sa.name ? _sa.name : 'Поток 1')); } catch (e) { self.logger.error('ZVUK: старт потоков: ' + e); }
 
@@ -2178,14 +2178,14 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
               },
               {
                 service: 'zvuk',
-                type: 'folder',
+                type: 'item-no-action',
                 title: 'Радио',
                 albumart: '/albumart?sourceicon=music_service/zvuk/icons/radio_stations.png',
                 uri: 'zvuk/radio'
               },
               {
                 service: 'zvuk',
-                type: 'folder',
+                type: 'item-no-action',
                 title: 'Мой поток',
                 albumart: '/albumart?sourceicon=music_service/zvuk/icons/my_streams.png',
                 uri: 'zvuk/wave'
