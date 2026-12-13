@@ -1,331 +1,388 @@
 {
- "page": {
-  "label": "Звук",
-  "icon": "fa-music"
- },
- "sections": [
-  {
-   "id": "section_account",
-   "element": "section",
-   "label": "Аккаунт Звук",
-   "icon": "fa-plug",
-   "onSave": {
-    "type": "controller",
-    "endpoint": "music_service/zvuk",
-    "method": "saveOptions"
-   },
-   "saveButton": {
-    "label": "Сохранить",
-    "data": [
-     "token",
-     "quality"
-    ]
-   },
-   "content": [
-    {
-     "id": "token",
-     "type": "text",
-     "element": "input",
-     "label": "Токен",
-     "value": "",
-     "description": "Строка доступа из вашего кабинета zvuk.com (как получить — см. раздел «Инструкция» в каталоге плагина). Если музыка перестала играть и появляется ошибка входа — токен устарел: получите новый и нажмите «Сохранить»."
-    },
-    {
-     "id": "quality",
-     "type": "select",
-     "element": "select",
-     "label": "Качество",
-     "value": {
-      "value": "high",
-      "label": "Высокое (320 kbps)"
-     },
-     "options": [
-      {
-       "value": "flac",
-       "label": "FLAC (нужна подписка)"
-      },
-      {
-       "value": "high",
-       "label": "Высокое (320 kbps)"
-      },
-      {
-       "value": "mid",
-       "label": "Среднее (128 kbps)"
-      }
-     ],
-     "description": "FLAC — звук без потерь, нужна подписка. Высокое (320) — почти неотличимо на слух и работает на любой подписке. Среднее — экономит трафик, хорошо для фона."
-    }
-   ]
+  "page": {
+    "label": "Звук",
+    "icon": "fa-music"
   },
-  {
-   "id": "section_wave",
-   "element": "section",
-   "label": "Мои потоки (персональный плейлист)",
-   "icon": "fa-random",
-   "onSave": {
-    "type": "controller",
-    "endpoint": "music_service/zvuk",
-    "method": "saveOptions"
-   },
-   "saveButton": {
-    "label": "Сохранить",
-    "data": [
-     "wave_langvocal",
-     "wave_popular",
-     "wave_mood",
-     "wave_energy",
-     "wave_g_classical",
-     "wave_g_easy_listening_ambient",
-     "wave_g_electronic",
-     "wave_g_folk_world_country",
-     "wave_g_hip_hop",
-     "wave_g_indie",
-     "wave_g_instrumental_acoustic",
-     "wave_g_metal",
-     "wave_g_pop",
-     "wave_g_rock",
-     "wave_g_soundtrack"
-    ]
-   },
-   "content": [
+  "sections": [
     {
-     "id": "wave_langvocal",
-     "type": "select",
-     "element": "select",
-     "label": "Язык и вокал",
-     "value": {
-      "value": "all",
-      "label": "Все"
-     },
-     "options": [
-      {
-       "value": "all",
-       "label": "Все"
+      "id": "section_account",
+      "element": "section",
+      "label": "Аккаунт Звук",
+      "icon": "fa-plug",
+      "onSave": {
+        "type": "controller",
+        "endpoint": "music_service/zvuk",
+        "method": "saveOptions"
       },
-      {
-       "value": "foreign",
-       "label": "Зарубежное"
+      "saveButton": {
+        "label": "Сохранить",
+        "data": [
+          "token",
+          "quality"
+        ]
       },
-      {
-       "value": "russian",
-       "label": "Русское"
+      "content": [
+        {
+          "id": "token",
+          "type": "text",
+          "element": "input",
+          "label": "Токен",
+          "value": "",
+          "description": "Строка доступа из вашего кабинета zvuk.com (как получить — см. раздел «Инструкция» в каталоге плагина). Если музыка перестала играть и появляется ошибка входа — токен устарел: получите новый и нажмите «Сохранить»."
+        },
+        {
+          "id": "quality",
+          "type": "select",
+          "element": "select",
+          "label": "Качество",
+          "value": {
+            "value": "high",
+            "label": "Высокое (320 kbps)"
+          },
+          "options": [
+            {
+              "value": "flac",
+              "label": "FLAC (нужна подписка)"
+            },
+            {
+              "value": "high",
+              "label": "Высокое (320 kbps)"
+            },
+            {
+              "value": "mid",
+              "label": "Среднее (128 kbps)"
+            }
+          ],
+          "description": "FLAC — звук без потерь, нужна подписка. Высокое (320) — почти неотличимо на слух и работает на любой подписке. Среднее — экономит трафик, хорошо для фона."
+        }
+      ]
+    },
+    {
+      "id": "section_instruction",
+      "element": "section",
+      "label": "Инструкция",
+      "icon": "fa-book",
+      "content": [
+        {
+          "id": "instr_catalog",
+          "type": "label",
+          "element": "label",
+          "label": "Каталог «Звук»",
+          "description": "Избранное — треки, которым вы поставили ❤ на zvuk.com. Плейлисты, альбомы и книги — всё, что добавлено в вашу коллекцию на zvuk.com. Исполнители и подкасты — те, на которые вы подписаны. Радио — готовые станции редакции Звука. Мои потоки — ваши личные подборки, настраиваются в плагине."
+        },
+        {
+          "id": "instr_token",
+          "type": "label",
+          "element": "label",
+          "label": "Аккаунт и токен",
+          "description": "Музыка не играет или просит вход? Токен устарел. Скопируйте строку доступа из кабинета zvuk.com, вставьте в поле «Токен» секции «Аккаунт Звук» и нажмите «Сохранить». Статус токена виден в описании той же секции."
+        },
+        {
+          "id": "instr_streams",
+          "type": "label",
+          "element": "label",
+          "label": "Мои потоки",
+          "description": "Вверху секции «Мои потоки» кнопки выбирают, какой поток вы редактируете: меняйте жанры, настроение и энергию — они подействуют на выбранный поток после «Сохранить». Какой поток играет, выбирается в разделе «Управление потоками». Новый поток создаётся в разделе «Управление потоками» по кнопке «Сохранить» с введённым названием."
+        },
+        {
+          "id": "instr_indicators",
+          "type": "label",
+          "element": "label",
+          "label": "Индикаторы на иконке потока",
+          "description": "На иконке потока две колонки полосок: левая (зелёная) — Настроение, правая (оранжевая) — Энергия. Одна полоска — грустное/спокойная, две — нейтрально, три — весёлое/энергичная. Перечисленные жанры и надпись «МИКС» тоже отображаются на иконке."
+        },
+        {
+          "id": "instr_books",
+          "type": "label",
+          "element": "label",
+          "label": "Книги и автозакладка",
+          "description": "В папке «Книги» плагин запоминает место, где вы остановились: первая строка «Продолжить с автозакладки» продолжает книгу с последней позиции. Работает, если вы слушали книгу через плагин не менее минуты."
+        },
+        {
+          "id": "instr_updates",
+          "type": "label",
+          "element": "label",
+          "label": "Обновление плагина",
+          "description": "Секция «Обновления» в самом низу настроек: «Проверить обновления» сравнивает вашу версию с GitHub, «Обновить и перезапустить» ставит последнюю версию. После обновления сделайте Ctrl+F5 в браузере — интерфейс обновит кэш. Обновлять можно и по кнопке на папке плагина в каталоге."
+        }
+      ]
+    },
+    {
+      "id": "section_wave",
+      "element": "section",
+      "label": "Мои потоки (персональный плейлист)",
+      "icon": "fa-random",
+      "onSave": {
+        "type": "controller",
+        "endpoint": "music_service/zvuk",
+        "method": "saveOptions"
       },
-      {
-       "value": "instrumental",
-       "label": "Без слов"
-      }
-     ],
-     "description": "Какие песни идут в потоке: русские, зарубежные или только музыка без слов."
-    },
-    {
-     "id": "wave_popular",
-     "type": "select",
-     "element": "select",
-     "label": "Популярность",
-     "value": {
-      "value": "null",
-      "label": "По умолчанию"
-     },
-     "options": [
-      {
-       "value": "null",
-       "label": "По умолчанию"
+      "saveButton": {
+        "label": "Сохранить",
+        "data": [
+          "wave_langvocal",
+          "wave_popular",
+          "wave_mood",
+          "wave_energy",
+          "wave_g_classical",
+          "wave_g_easy_listening_ambient",
+          "wave_g_electronic",
+          "wave_g_folk_world_country",
+          "wave_g_hip_hop",
+          "wave_g_indie",
+          "wave_g_instrumental_acoustic",
+          "wave_g_metal",
+          "wave_g_pop",
+          "wave_g_rock",
+          "wave_g_soundtrack"
+        ]
       },
-      {
-       "value": "0",
-       "label": "Очень популярное"
+      "content": [
+        {
+          "id": "wave_indicators_hint",
+          "type": "label",
+          "element": "label",
+          "label": "Индикаторы на иконке потока",
+          "description": "На иконке потока: левая колонка полосок — Настроение (зелёная), правая — Энергия (оранжевая); чем больше полосок, тем сильнее параметр."
+        },
+        {
+          "id": "wave_langvocal",
+          "type": "select",
+          "element": "select",
+          "label": "Язык и вокал",
+          "value": {
+            "value": "all",
+            "label": "Все"
+          },
+          "options": [
+            {
+              "value": "all",
+              "label": "Все"
+            },
+            {
+              "value": "foreign",
+              "label": "Зарубежное"
+            },
+            {
+              "value": "russian",
+              "label": "Русское"
+            },
+            {
+              "value": "instrumental",
+              "label": "Без слов"
+            }
+          ],
+          "description": "Какие песни идут в потоке: русские, зарубежные или только музыка без слов."
+        },
+        {
+          "id": "wave_popular",
+          "type": "select",
+          "element": "select",
+          "label": "Популярность",
+          "value": {
+            "value": "null",
+            "label": "По умолчанию"
+          },
+          "options": [
+            {
+              "value": "null",
+              "label": "По умолчанию"
+            },
+            {
+              "value": "0",
+              "label": "Очень популярное"
+            },
+            {
+              "value": "1",
+              "label": "Менее популярное"
+            }
+          ],
+          "description": "По умолчанию — рекомендации сайта. «Очень популярное» — знакомые хиты. «Менее популярное» — глубже в каталог: новинки и редкие исполнители."
+        },
+        {
+          "id": "wave_mood",
+          "type": "select",
+          "element": "select",
+          "label": "Настроение",
+          "value": {
+            "value": "neutral",
+            "label": "Нейтральное"
+          },
+          "options": [
+            {
+              "value": "sad",
+              "label": "Грустное"
+            },
+            {
+              "value": "neutral",
+              "label": "Нейтральное"
+            },
+            {
+              "value": "fun",
+              "label": "Весёлое"
+            }
+          ],
+          "description": "Общий тон потока: от грустного к весёлому."
+        },
+        {
+          "id": "wave_energy",
+          "type": "select",
+          "element": "select",
+          "label": "Энергия",
+          "value": {
+            "value": "neutral",
+            "label": "Нейтральное"
+          },
+          "options": [
+            {
+              "value": "calm",
+              "label": "Спокойное"
+            },
+            {
+              "value": "neutral",
+              "label": "Нейтральное"
+            },
+            {
+              "value": "energy",
+              "label": "Энергичное"
+            }
+          ],
+          "description": "Вторая «ручка»: спокойный фон или энергичная музыка. Независима от Настроения — можно сделать поток спокойным и при этом весёлым."
+        },
+        {
+          "id": "wave_g_classical",
+          "type": "boolean",
+          "element": "switch",
+          "label": "Классическая",
+          "value": true
+        },
+        {
+          "id": "wave_g_easy_listening_ambient",
+          "type": "boolean",
+          "element": "switch",
+          "label": "Лёгкая музыка / эмбиент",
+          "value": true
+        },
+        {
+          "id": "wave_g_electronic",
+          "type": "boolean",
+          "element": "switch",
+          "label": "Электронная",
+          "value": true
+        },
+        {
+          "id": "wave_g_folk_world_country",
+          "type": "boolean",
+          "element": "switch",
+          "label": "Фолк, мир, кантри",
+          "value": true
+        },
+        {
+          "id": "wave_g_hip_hop",
+          "type": "boolean",
+          "element": "switch",
+          "label": "Хип-хоп",
+          "value": true
+        },
+        {
+          "id": "wave_g_indie",
+          "type": "boolean",
+          "element": "switch",
+          "label": "Инди",
+          "value": true
+        },
+        {
+          "id": "wave_g_instrumental_acoustic",
+          "type": "boolean",
+          "element": "switch",
+          "label": "Инструментальная",
+          "value": true
+        },
+        {
+          "id": "wave_g_metal",
+          "type": "boolean",
+          "element": "switch",
+          "label": "Метал",
+          "value": true
+        },
+        {
+          "id": "wave_g_pop",
+          "type": "boolean",
+          "element": "switch",
+          "label": "Поп",
+          "value": true
+        },
+        {
+          "id": "wave_g_rock",
+          "type": "boolean",
+          "element": "switch",
+          "label": "Рок",
+          "value": true
+        },
+        {
+          "id": "wave_g_soundtrack",
+          "type": "boolean",
+          "element": "switch",
+          "label": "Саундтреки",
+          "value": true
+        }
+      ],
+      "description": "Кнопки вверху выбирают поток для редактирования: фильтры ниже показывают и меняют именно его. Активный (играющий) поток остаётся прежним — он указан в разделе «Управление потоками». На иконке потока отображаются выбранные жанры: если выбраны все жанры или ни один — вместо перечисления будет надпись «МИКС». Изменения применяются после кнопки «Сохранить». На иконке потока: левая колонка полосок — Настроение (зелёная), правая — Энергия (оранжевая); чем больше полосок, тем сильнее параметр."
+    },
+    {
+      "id": "section_streams",
+      "element": "section",
+      "label": "Управление потоками",
+      "icon": "fa-list",
+      "onSave": {
+        "type": "controller",
+        "endpoint": "music_service/zvuk",
+        "method": "saveOptions"
       },
-      {
-       "value": "1",
-       "label": "Менее популярное"
-      }
-     ],
-     "description": "По умолчанию — рекомендации сайта. «Очень популярное» — знакомые хиты. «Менее популярное» — глубже в каталог: новинки и редкие исполнители."
-    },
-    {
-     "id": "wave_mood",
-     "type": "select",
-     "element": "select",
-     "label": "Настроение",
-     "value": {
-      "value": "neutral",
-      "label": "Нейтральное"
-     },
-     "options": [
-      {
-       "value": "sad",
-       "label": "Грустное"
+      "saveButton": {
+        "label": "Сохранить",
+        "data": [
+          "streams_new_name",
+          "streams_del",
+          "streams_del_confirm"
+        ]
       },
-      {
-       "value": "neutral",
-       "label": "Нейтральное"
-      },
-      {
-       "value": "fun",
-       "label": "Весёлое"
-      }
-     ],
-     "description": "Общий тон потока: от грустного к весёлому."
-    },
-    {
-     "id": "wave_energy",
-     "type": "select",
-     "element": "select",
-     "label": "Энергия",
-     "value": {
-      "value": "neutral",
-      "label": "Нейтральное"
-     },
-     "options": [
-      {
-       "value": "calm",
-       "label": "Спокойное"
-      },
-      {
-       "value": "neutral",
-       "label": "Нейтральное"
-      },
-      {
-       "value": "energy",
-       "label": "Энергичное"
-      }
-     ],
-     "description": "Вторая «ручка»: спокойный фон или энергичная музыка. Независима от Настроения — можно сделать поток спокойным и при этом весёлым."
-    },
-    {
-     "id": "wave_g_classical",
-     "type": "boolean",
-     "element": "switch",
-     "label": "Классическая",
-     "value": true
-    },
-    {
-     "id": "wave_g_easy_listening_ambient",
-     "type": "boolean",
-     "element": "switch",
-     "label": "Лёгкая музыка / эмбиент",
-     "value": true
-    },
-    {
-     "id": "wave_g_electronic",
-     "type": "boolean",
-     "element": "switch",
-     "label": "Электронная",
-     "value": true
-    },
-    {
-     "id": "wave_g_folk_world_country",
-     "type": "boolean",
-     "element": "switch",
-     "label": "Фолк, мир, кантри",
-     "value": true
-    },
-    {
-     "id": "wave_g_hip_hop",
-     "type": "boolean",
-     "element": "switch",
-     "label": "Хип-хоп",
-     "value": true
-    },
-    {
-     "id": "wave_g_indie",
-     "type": "boolean",
-     "element": "switch",
-     "label": "Инди",
-     "value": true
-    },
-    {
-     "id": "wave_g_instrumental_acoustic",
-     "type": "boolean",
-     "element": "switch",
-     "label": "Инструментальная",
-     "value": true
-    },
-    {
-     "id": "wave_g_metal",
-     "type": "boolean",
-     "element": "switch",
-     "label": "Метал",
-     "value": true
-    },
-    {
-     "id": "wave_g_pop",
-     "type": "boolean",
-     "element": "switch",
-     "label": "Поп",
-     "value": true
-    },
-    {
-     "id": "wave_g_rock",
-     "type": "boolean",
-     "element": "switch",
-     "label": "Рок",
-     "value": true
-    },
-    {
-     "id": "wave_g_soundtrack",
-     "type": "boolean",
-     "element": "switch",
-     "label": "Саундтреки",
-     "value": true
+      "content": [
+        {
+          "id": "streams_new_name",
+          "type": "text",
+          "element": "input",
+          "label": "Название нового потока",
+          "value": "",
+          "description": "Придумайте имя — например «Вечерний джаз» — и нажмите «Сохранить». Фильтры нового потока настраиваются в разделе «Мои потоки»."
+        },
+        {
+          "id": "streams_del",
+          "type": "select",
+          "element": "select",
+          "label": "Удалить поток",
+          "value": {
+            "value": "",
+            "label": "Не удалять"
+          },
+          "options": [
+            {
+              "value": "",
+              "label": "Не удалять"
+            }
+          ],
+          "description": "Выберите, какой поток убрать. Само по себе ничего не удалится — нужна ещё галочка «Подтверждаю удаление» и кнопка «Сохранить»."
+        },
+        {
+          "id": "streams_del_confirm",
+          "type": "boolean",
+          "element": "switch",
+          "label": "Подтверждаю удаление",
+          "value": false,
+          "description": "Страховка от случайного удаления: удаление сработает только при включённом переключателе."
+        }
+      ],
+      "description": "Потоков сейчас: 1. Активный: «Поток 1». Введите название и нажмите «Сохранить», чтобы добавить поток; новый поток создаётся с пустым набором жанров — настройте его в разделе «Мои потоки». Выберите поток и включите подтверждение, чтобы удалить. Последний поток удалить нельзя."
     }
-   ],
-   "description": "Кнопки вверху выбирают поток для редактирования: фильтры ниже показывают и меняют именно его. Активный (играющий) поток остаётся прежним — он указан в разделе «Управление потоками». На иконке потока отображаются выбранные жанры: если выбраны все жанры или ни один — вместо перечисления будет надпись «МИКС». Изменения применяются после кнопки «Сохранить». На иконке потока: левая колонка полосок — Настроение (зелёная), правая — Энергия (оранжевая); чем больше полосок, тем сильнее параметр."
-  },
-  {
-   "id": "section_streams",
-   "element": "section",
-   "label": "Управление потоками",
-   "icon": "fa-list",
-   "onSave": {
-    "type": "controller",
-    "endpoint": "music_service/zvuk",
-    "method": "saveOptions"
-   },
-   "saveButton": {
-    "label": "Сохранить",
-    "data": [
-     "streams_new_name",
-     "streams_del",
-     "streams_del_confirm"
-    ]
-   },
-   "content": [
-    {
-     "id": "streams_new_name",
-     "type": "text",
-     "element": "input",
-     "label": "Название нового потока",
-     "value": "",
-     "description": "Придумайте имя — например «Вечерний джаз» — и нажмите «Сохранить». Фильтры нового потока настраиваются в разделе «Мои потоки»."
-    },
-    {
-     "id": "streams_del",
-     "type": "select",
-     "element": "select",
-     "label": "Удалить поток",
-     "value": {
-      "value": "",
-      "label": "Не удалять"
-     },
-     "options": [
-      {
-       "value": "",
-       "label": "Не удалять"
-      }
-     ],
-     "description": "Выберите, какой поток убрать. Само по себе ничего не удалится — нужна ещё галочка «Подтверждаю удаление» и кнопка «Сохранить»."
-    },
-    {
-     "id": "streams_del_confirm",
-     "type": "boolean",
-     "element": "switch",
-     "label": "Подтверждаю удаление",
-     "value": false,
-     "description": "Страховка от случайного удаления: удаление сработает только при включённом переключателе."
-    }
-   ],
-   "description": "Потоков сейчас: 1. Активный: «Поток 1». Введите название и нажмите «Сохранить», чтобы добавить поток; новый поток создаётся с пустым набором жанров — настройте его в разделе «Мои потоки». Выберите поток и включите подтверждение, чтобы удалить. Последний поток удалить нельзя."
-  }
- ]
+  ]
 }
