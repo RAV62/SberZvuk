@@ -1,7 +1,7 @@
 'use strict';
 // v0.0.95: генератор иконок потоков «Мой поток».
 // База — по langvocal (глобус/флаги/флаг РФ/винил), полоски — по mood (левая
-// колонка) и energy (правая), подпись жанров — по правилам владельца:
+// колонка, зелёные) и energy (правая, оранжевые), подпись жанров — по правилам владельца:
 // фильтров нет или выбраны все жанры — МИКС; влезает в две строки — перечисление;
 // не влезает — МИКС. Логотип станции не трогается: перекрашиваются только полоски.
 
@@ -72,23 +72,27 @@ function labelFor(st, WAVE_GENRES) {
 }
 
 // Перекраска одного прямоугольника: альфа по «серости» пикселя,
-// ядро полоски (#D9DADA) уходит в оранжевый (#FF6B00), края — плавно
-function geqFor(r) {
+// ядро полоски (#D9DADA) уходит в цвет колонки C, края — плавно
+// v0.0.99: левая колонка (Настроение) — зелёный RGB(81,178,135), правая
+// колонка (Энергия) — оранжевый. Цвета заданы владельцем.
+const MOOD_GREEN = { r: 81, g: 178, b: 135 };
+const ENERGY_ORANGE = { r: 255, g: 107, b: 0 };
+
+function geqFor(r, C) {
   const x0 = r[0], y0 = r[1], x1 = r[2], y1 = r[3];
   const A = 'clip((255-min(min(r(X,Y),g(X,Y)),b(X,Y)))/38,0,1)';
-  const ORANGE = { r: 255, g: 107, b: 0 };
   function ch(target, ref) {
     return "if(between(X," + x0 + "," + x1 + ")*between(Y," + y0 + "," + y1 + ")," + target + "*" + A + "+" + ref + "*(1-" + A + ")," + ref + ")";
   }
-  return "geq=r='" + ch(ORANGE.r, 'r(X,Y)') + "':g='" + ch(ORANGE.g, 'g(X,Y)') + "':b='" + ch(ORANGE.b, 'b(X,Y)') + "'";
+  return "geq=r='" + ch(C.r, 'r(X,Y)') + "':g='" + ch(C.g, 'g(X,Y)') + "':b='" + ch(C.b, 'b(X,Y)') + "'";
 }
 
 function barFilter(st) {
   const ml = MOOD_LEVEL[st.mood] !== undefined ? MOOD_LEVEL[st.mood] : 2;
   const el = ENERGY_LEVEL[st.energy] !== undefined ? ENERGY_LEVEL[st.energy] : 2;
   const parts = ['format=rgb24'];
-  for (let i = 0; i < ml; i++) parts.push(geqFor(BARS_L[i]));
-  for (let j = 0; j < el; j++) parts.push(geqFor(BARS_R[j]));
+  for (let i = 0; i < ml; i++) parts.push(geqFor(BARS_L[i], MOOD_GREEN));
+  for (let j = 0; j < el; j++) parts.push(geqFor(BARS_R[j], ENERGY_ORANGE));
   return parts.join(',');
 }
 
@@ -104,7 +108,7 @@ function buildOne(idx, st, WAVE_GENRES) {
   const out = path.join(ICONS_DIR, 'wave_' + idx + '.png');
   const hashFile = path.join(ICONS_DIR, 'wave_' + idx + '.json');
   const label = labelFor(st, WAVE_GENRES) || 'МИКС';
-  const params = JSON.stringify({ v: 2, l: st && st.langvocal, m: st && st.mood, e: st && st.energy, t: label });
+  const params = JSON.stringify({ v: 3, l: st && st.langvocal, m: st && st.mood, e: st && st.energy, t: label });
   try {
     if (fs.existsSync(out) && fs.existsSync(hashFile) && fs.readFileSync(hashFile, 'utf8') === params) return;
   } catch (e) { }

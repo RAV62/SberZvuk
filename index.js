@@ -47,7 +47,7 @@ var WAVE_GENRES = [
 ];
 const WAVE_BATCH = 10; // размер порции персонального потока
 // v0.0.56: заголовки строк запуска книги
-var BOOK_RESUME_TITLE = 'Продолжить с закладки';
+var BOOK_RESUME_TITLE = 'Продолжить с автозакладки';
 var BOOK_START_TITLE = 'Начать с начала';
 
 // v0.0.20: исполнители — подписки из коллекции, релизы артиста, треки релиза.
@@ -2326,6 +2326,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 service: 'zvuk',
                 type: 'item-no-action',
                 title: 'Избранное',
+                subtitle: 'Треки с ❤ на zvuk.com',
                 albumart: '/albumart?sourceicon=music_service/zvuk/icons/favorites.png',
                 uri: 'zvuk/favorites'
               },
@@ -2333,6 +2334,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 service: 'zvuk',
                 type: 'item-no-action',
                 title: 'Плейлисты',
+                subtitle: 'Все с ❤ на zvuk.com',
                 albumart: '/albumart?sourceicon=music_service/zvuk/icons/playlists.png',
                 uri: 'zvuk/playlists'
               },
@@ -2340,6 +2342,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 service: 'zvuk',
                 type: 'item-no-action',
                 title: 'Исполнители',
+                subtitle: 'Подписки на zvuk.com',
                 albumart: '/albumart?sourceicon=music_service/zvuk/icons/artists.png',
                 uri: 'zvuk/artists'
               },
@@ -2348,6 +2351,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 type: 'item-no-action',
                 title: 'Альбомы',
                 // v0.0.83: иконка albums.png из комплекта, как у радио
+                subtitle: 'Все с ❤ на zvuk.com',
                 albumart: '/albumart?sourceicon=music_service/zvuk/icons/albums.png',
                 uri: 'zvuk/albums'
               },
@@ -2355,6 +2359,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 service: 'zvuk',
                 type: 'item-no-action',
                 title: 'Подкасты',
+                subtitle: 'Подписки на zvuk.com',
                 albumart: '/albumart?sourceicon=music_service/zvuk/icons/podcasts.png',
                 uri: 'zvuk/podcasts'
               },
@@ -2362,6 +2367,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 service: 'zvuk',
                 type: 'item-no-action',
                 title: 'Книги',
+                subtitle: 'Все с ❤ на zvuk.com',
                 albumart: '/albumart?sourceicon=music_service/zvuk/icons/books.png',
                 uri: 'zvuk/books'
               },
@@ -2369,6 +2375,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 service: 'zvuk',
                 type: 'item-no-action',
                 title: 'Радио',
+                subtitle: 'Просто радио',
                 albumart: '/albumart?sourceicon=music_service/zvuk/icons/radio_stations.png',
                 uri: 'zvuk/radio'
               },
@@ -2376,6 +2383,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 service: 'zvuk',
                 type: 'item-no-action',
                 title: 'Мои потоки',
+                subtitle: 'Настройки в плагине',
                 albumart: '/albumart?sourceicon=music_service/zvuk/icons/my_streams.png',
                 uri: 'zvuk/wave'
               }
