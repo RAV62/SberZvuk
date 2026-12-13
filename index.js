@@ -95,7 +95,7 @@ function Zvuk(context) {
   self._retagInfo = null;
   self._retagTimers = [];
   self._lastRetagAt = 0;
-  // Откуда открыт плейлист (Мой поток/Плейлисты) — для prev
+  // Откуда открыт плейлист (Мои потоки/Плейлисты) — для prev
   self._plParents = {};
   // v0.0.20: prev для релизов (релиз → свой артист или раздел «Альбомы», v0.0.22)
   self._releaseParents = {};
@@ -180,7 +180,7 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.84 запущен (потоки: хранилище streams.json, Play по папке + дозаправка; параллельная очередь лого)');
+  self.logger.info('ZVUK: плагин v0.0.88 запущен (мультипоток: папки потоков, Play по папке потока; хранилище streams.json)');
   // v0.0.82: хранилище потоков — миграция текущей волны в «Поток 1» при первом запуске
   try { self._streamsMigrate(); var _sa = self._streamsGetActive(); self.logger.info('ZVUK: активный поток: ' + (_sa && _sa.name ? _sa.name : 'Поток 1')); } catch (e) { self.logger.error('ZVUK: старт потоков: ' + e); }
 
@@ -1103,7 +1103,7 @@ Zvuk.prototype.explodeUri = function (uri) {
   }
 
   // v0.0.69: не-wave запуск глушит дозаправку потока
-  if (uri !== 'zvuk/wave/play') { self._waveActive = false; }
+  if (uri !== 'zvuk/wave/play' && uri !== 'zvuk/wave' && !/^zvuk\/wave\/\d+$/.test(uri)) { self._waveActive = false; }
 
   if (self._trackIdFromUri(uri)) {
     var tid = self._trackIdFromUri(uri);
@@ -1188,7 +1188,7 @@ Zvuk.prototype.explodeUri = function (uri) {
         defer.resolve(items);
       })
       .fail(function (e) { defer.reject(e); });
-  } else if (uri === 'zvuk/wave/play') {
+  } else if (uri === 'zvuk/wave/play' || uri === 'zvuk/wave' || /^zvuk\/wave\/\d+$/.test(uri)) {
     // v0.0.69: запуск персонального потока — порция наливается в очередь, дальше дозаправка сама
     self._waveActive = true;
     self._waveSeen = {}; // новая сессия потока — память повторов сбрасывается
@@ -2186,7 +2186,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
               {
                 service: 'zvuk',
                 type: 'item-no-action',
-                title: 'Мой поток',
+                title: 'Мои потоки',
                 albumart: '/albumart?sourceicon=music_service/zvuk/icons/my_streams.png',
                 uri: 'zvuk/wave'
               }
@@ -2235,14 +2235,37 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
         });
       });
   } else if (uri === 'zvuk/wave') {
-    // v0.0.69: тап по «Мой поток» — сразу треки персонального потока
+    // v0.0.88: тап по «Мои потоки» — список папок-потоков из хранилища streams.json
+    var _stData = self._streamsLoad() || self._streamsMigrate();
+    var _stItems = _stData.streams.map(function (st, idx) {
+      return {
+        service: 'zvuk',
+        type: 'folder',
+        title: st.name || ('Поток ' + (idx + 1)),
+        albumart: '/albumart?sourceicon=music_service/zvuk/icons/my_streams.png',
+        uri: 'zvuk/wave/' + idx
+      };
+    });
+    defer.resolve({
+      navigation: {
+        prev: { uri: 'zvuk' },
+        lists: [{ title: 'Мои потоки', availableListViews: ['grid', 'list'], items: _stItems }]
+      }
+    });
+  } else if (uri.indexOf('zvuk/wave/') === 0 && /^zvuk\/wave\/\d+$/.test(uri)) {
+    // v0.0.88: тап по папке потока — треки этого потока
+    // (источник пока один — персональная волна с настройками активного потока; раздельные источники — в 0.0.90)
+    var _stIdx = parseInt(uri.split('/')[2], 10);
+    var _stData2 = self._streamsLoad() || self._streamsMigrate();
+    var _stName = (_stData2.streams[_stIdx] && _stData2.streams[_stIdx].name) || ('Поток ' + (_stIdx + 1));
+    self._waveSeen = {};
     self._getPersonalWave(WAVE_BATCH)
       .then(function (items) {
         items.forEach(function (i) { self._rememberMeta(i); });
         defer.resolve({
           navigation: {
-            prev: { uri: 'zvuk' },
-            lists: [{ title: 'Мой поток', availableListViews: ['grid', 'list'], items: items }]
+            prev: { uri: 'zvuk/wave' },
+            lists: [{ title: _stName, availableListViews: ['grid', 'list'], items: items }]
           }
         });
       })
@@ -2250,7 +2273,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
         self.logger.error('ZVUK: wave failed: ' + e);
         defer.resolve({
           navigation: {
-            prev: { uri: 'zvuk' },
+            prev: { uri: 'zvuk/wave' },
             lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
           }
         });

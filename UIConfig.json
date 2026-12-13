@@ -58,7 +58,7 @@
   {
    "id": "section_wave",
    "element": "section",
-   "label": "Мой поток (персональный плейлист)",
+   "label": "Мои потоки (персональный плейлист)",
    "icon": "fa-random",
    "onSave": {
     "type": "controller",
