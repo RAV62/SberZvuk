@@ -180,7 +180,7 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.90 запущен (мультипоток: выбор потока в фильтрах — раздельные настройки; панель потоков без дублей тостов)');
+  self.logger.info('ZVUK: плагин v0.0.91 запущен (мультипоток: кнопки «Настроить поток» — редактор каждого потока, фильтры к выбранному)');
   // v0.0.82: хранилище потоков — миграция текущей волны в «Поток 1» при первом запуске
   try { self._streamsMigrate(); var _sa = self._streamsGetActive(); self.logger.info('ZVUK: активный поток: ' + (_sa && _sa.name ? _sa.name : 'Поток 1')); } catch (e) { self.logger.error('ZVUK: старт потоков: ' + e); }
 
@@ -327,14 +327,24 @@ Zvuk.prototype.getUIConfig = function () {
     var _filterMap = { wave_langvocal: 'langvocal', wave_popular: 'popular', wave_mood: 'mood', wave_energy: 'energy' };
     uiconf.sections.forEach(function (sec) {
       if (sec && sec.id === 'section_wave') {
+        var _btns = [];
+        _stSel.streams.forEach(function (st, si) {
+          self._attachEditStream(si);
+          _btns.push({
+            id: 'wave_edit_' + si,
+            type: 'button',
+            element: 'button',
+            label: (si === _selIdx ? '▸ Редактируется: ' : 'Настроить: ') + (st.name || ('Поток ' + (si + 1))),
+            onClick: { type: 'plugin', endpoint: 'music_service/zvuk', method: 'editStream' + si }
+          });
+        });
+        var _wContent = sec.content || [];
+        if (!(_wContent[0] && String(_wContent[0].id || '').indexOf('wave_edit_') === 0)) {
+          sec.content = _btns.concat(_wContent);
+        }
         (sec.content || []).forEach(function (item) {
           if (!item || !item.id) { return; }
-          if (item.id === 'wave_stream') {
-            item.options = _stSel.streams.map(function (st, si) {
-              return { value: String(si), label: st.name || ('Поток ' + (si + 1)) };
-            });
-            item.value = { value: String(_selIdx), label: (_selStream.name || ('Поток ' + (_selIdx + 1))) };
-          } else if (_filterMap[item.id]) {
+          if (_filterMap[item.id]) {
             var _cur = String(_selStream[_filterMap[item.id]] !== undefined ? _selStream[_filterMap[item.id]] : self.config.get(item.id));
             var _opts = item.options || [];
             for (var _i = 0; _i < _opts.length; _i++) {
@@ -347,8 +357,8 @@ Zvuk.prototype.getUIConfig = function () {
             }
           }
         });
-        sec.description = 'Фильтры применяются к потоку «' + (_selStream.name || ('Поток ' + (_selIdx + 1))) +
-          '»: сохранение меняет только его. Активный (играющий) поток остаётся прежним — он указан в разделе «Управление потоками».';
+        sec.description = 'Фильтры показывают и меняют поток «' + (_selStream.name || ('Поток ' + (_selIdx + 1))) +
+          '». Чтобы перейти к другому потоку, нажмите его кнопку выше — форма перерисуется (если нет — обновите страницу). Активный (играющий) поток остаётся прежним — он указан в разделе «Управление потоками».';
       }
     });
     // v0.0.89: панель потоков — динамический список удаления и живое описание
@@ -428,18 +438,17 @@ Zvuk.prototype.saveOptions = function (data) {
         }
       }
     }
-    // v0.0.90: выбранный поток — фильтры уедут в него, активный (играющий) не меняется
-    var _saveSel = null;
-    if (data && data.wave_stream !== undefined) {
-      var ws = Number(readVal(data.wave_stream));
-      if (isFinite(ws) && ws >= 0) {
-        var _svd = self._streamsLoad() || self._streamsMigrate();
-        if (_svd.streams[ws]) {
-          self.config.set('wave_stream_sel', ws);
-          _saveSel = ws;
-        }
-      }
+    // v0.0.91: цель редактирования — поток, выбранный кнопкой «Настроить: …»
+    var _waveTouched = false;
+    if (data) {
+      var _wKeys = ['wave_langvocal', 'wave_popular', 'wave_mood', 'wave_energy'];
+      for (var _wi = 0; _wi < _wKeys.length; _wi++) { if (data[_wKeys[_wi]] !== undefined) { _waveTouched = true; } }
+      for (var _wg = 0; _wg < WAVE_GENRES.length; _wg++) { if (data['wave_g_' + WAVE_GENRES[_wg].name] !== undefined) { _waveTouched = true; } }
     }
+    var _saveSel = null;
+    var _svd = self._streamsLoad() || self._streamsMigrate();
+    var _selN = Number(self.config.get('wave_stream_sel'));
+    if (isFinite(_selN) && _selN >= 0 && _svd.streams[_selN]) { _saveSel = _selN; }
     // v0.0.89: панель потоков — добавление и удаление
     var _streamsMsg = '';
     var _streamsTouched = false;
@@ -482,8 +491,13 @@ Zvuk.prototype.saveOptions = function (data) {
 
     // Тост: подтверждение сохранения — не дублируем тосты потоков
     if (!_streamsTouched) {
-      self.commandRouter.pushToastMessage('success', 'Звук',
-        'Настройки сохранены, токен: ' + (self.token ? 'задан' : 'не задан'));
+      if (_waveTouched && _saveSel !== null) {
+        self.commandRouter.pushToastMessage('success', 'Звук',
+          'Фильтры применены к потоку «' + (_svd.streams[_saveSel].name || ('Поток ' + (_saveSel + 1))) + '»');
+      } else if (!_waveTouched) {
+        self.commandRouter.pushToastMessage('success', 'Звук',
+          'Настройки сохранены, токен: ' + (self.token ? 'задан' : 'не задан'));
+      }
     }
 
     // v0.0.11: обновить описание секции без переоткрытия страницы настроек
@@ -1746,6 +1760,24 @@ Zvuk.prototype._streamsRemove = function (idx) {
   self._streamsSave(data);
   self.logger.info('ZVUK: поток «' + name + '» удалён (осталось потоков: ' + data.streams.length + ')');
   return { ok: true, name: name };
+};
+
+// v0.0.91: редактор потока — кнопки «Настроить: …» в секции фильтров
+Zvuk.prototype._attachEditStream = function (idx) {
+  var self = this;
+  if (typeof self['editStream' + idx] === 'function') { return; }
+  self['editStream' + idx] = function () {
+    var d = self._streamsLoad() || self._streamsMigrate();
+    if (!d.streams[idx]) {
+      self.commandRouter.pushToastMessage('warning', 'Звук', 'Поток не найден — обновите страницу настроек');
+      return libQ.resolve();
+    }
+    self.config.set('wave_stream_sel', idx);
+    self.commandRouter.pushToastMessage('success', 'Звук',
+      'Редактируется поток «' + (d.streams[idx].name || ('Поток ' + (idx + 1))) + '» — фильтры ниже теперь его');
+    self._pushUIConfig();
+    return libQ.resolve();
+  };
 };
 
 // Зеркало настроек: после «Сохранить» значения едут в указанный поток
