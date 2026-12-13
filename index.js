@@ -180,8 +180,9 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  try { self._streamsMigrate(); } catch (e) { self.logger.error('ZVUK: streams migrate: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.82 запущен (персональный поток: фильтры из настроек, Play по папке + дозаправка; параллельная очередь лого)');
+  self.logger.info('ZVUK: плагин v0.0.83 запущен (потоки: хранилище streams.json, Play по папке + дозаправка; параллельная очередь лого)');
+  // v0.0.82: хранилище потоков — миграция текущей волны в «Поток 1» при первом запуске
+  try { self._streamsMigrate(); var _sa = self._streamsGetActive(); self.logger.info('ZVUK: активный поток: ' + (_sa && _sa.name ? _sa.name : 'Поток 1')); } catch (e) { self.logger.error('ZVUK: старт потоков: ' + e); }
 
   // v0.0.55: автосейв закладок — раз в 10 с, пишет только при сдвиге позиции
   try { self._bookMarksTick(); } catch (e) {}
@@ -377,9 +378,8 @@ Zvuk.prototype.saveOptions = function (data) {
         }
       }
     }
-    // v0.0.82: зеркало — настройки формы уходят в активный поток хранилища
-    self._streamsMirrorFromConfig();
-
+    // v0.0.82: зеркало — значения настроек едут в активный поток хранилища
+    try { self._streamsMirrorFromConfig(); } catch (e) { self.logger.error('ZVUK: зеркало потоков: ' + e); }
     self.token = self.config.get('token') || null;
     self.logger.info('ZVUK: options saved, token set: ' + (self.token ? 'yes' : 'no') +
       ', quality: ' + self.config.get('quality') +
@@ -986,38 +986,34 @@ Zvuk.prototype._getSynthTracks = function (synthId) {
 Zvuk.prototype._getWaveOptions = function () {
   var self = this;
   var opts = {};
-  // v0.0.82: фильтры — из активного потока хранилища; старые ключи wave_* — резерв
-  var st = self._streamsGetActive();
-  function g(k, d) {
-    if (st && st[k] !== undefined && st[k] !== null && st[k] !== '') { return st[k]; }
-    var v = self.config.get('wave_' + k);
-    return (v === undefined || v === null || v === '') ? d : v;
+  // v0.0.82: фильтры берём из активного потока хранилища; старые ключи wave_* — резерв
+  var st = null;
+  try { st = self._streamsGetActive(); } catch (e) { st = null; }
+  function g(key, def) {
+    if (st && st[key] !== undefined && st[key] !== null && st[key] !== '') { return st[key]; }
+    var v = self.config.get('wave_' + key);
+    return (v === undefined || v === null || v === '') ? def : v;
   }
-  // Язык и вокал — один селектор
   var lv = g('langvocal', 'all');
   if (lv === 'foreign') { opts.language = 'foreign'; opts.vocal = 1; }
   else if (lv === 'russian') { opts.language = 'russian'; opts.vocal = 1; }
   else if (lv === 'instrumental') { opts.vocal = 0; }
-  // Популярность: сайт всегда шлёт поле, null = поведение по умолчанию сайта
   var pop = String(g('popular', 'null'));
   opts.popular = (pop === '0') ? 0 : (pop === '1') ? 1 : null;
-  // Настроение и Энергия — две оси площадки настроения сайта
   var MOOD_F   = { sad: 0, neutral: 0.5, fun: 1 };
   var ENERGY_E = { calm: 0, neutral: 0.5, energy: 1 };
   var mSel = g('mood', 'neutral');
   var f = MOOD_F[mSel]; if (f === undefined) { f = 0.5; }
   var eSel = g('energy', 'neutral');
   var e = ENERGY_E[eSel]; if (e === undefined) { e = 0.5; }
-  // формат как на сайте: без лишних нулей (1, 0.5, 0.99)
   function fmtWave(v) {
     var s = (Math.round(v * 100) / 100).toFixed(2);
     s = s.replace(/\.?0+$/, '');
     return s;
   }
   opts.mood = 'energy:' + fmtWave(e) + ',fun:' + fmtWave(f);
-  // Жанры: включены все или ни одного — поле genre не шлём (как на сайте по умолчанию)
   var gOn;
-  if (st && st.genres) {
+  if (st && st.genres && typeof st.genres === 'object') {
     gOn = WAVE_GENRES.filter(function (x) { return st.genres[x.name] !== false; });
   } else {
     gOn = WAVE_GENRES.filter(function (x) { return self.config.get('wave_g_' + x.name) !== false; });
@@ -1565,90 +1561,70 @@ Zvuk.prototype._atomicWrite = function (filePath, dataStr) {
   }
 };
 
-// ---------- Мои потоки (v0.0.82) ----------
 
-Zvuk.prototype._streamsPath = function () {
-  return '/data/configuration/music_service/zvuk/streams.json';
-};
+// ===== v0.0.81: хранилище потоков «Мои потоки» =====
+// Файл streams.json рядом с конфигом: { active: <индекс>, streams: [...] }
+Zvuk.prototype._streamsPath = '/data/configuration/music_service/zvuk/streams.json';
 
 Zvuk.prototype._streamsLoad = function () {
   var self = this;
-  try {
-    var raw = fs.readFileSync(self._streamsPath(), 'utf8');
-    var data = JSON.parse(raw);
-    if (data && Array.isArray(data.streams) && data.streams.length) { return data; }
-  } catch (e) {}
+  var data = self._loadJsonSafe(self._streamsPath, 'streams');
+  if (data && Array.isArray(data.streams) && data.streams.length) {
+    if (typeof data.active !== 'number' || data.active < 0 || data.active >= data.streams.length) { data.active = 0; }
+    return data;
+  }
   return null;
-};
-
-// Поток по умолчанию — из текущих ключей волны config.json
-Zvuk.prototype._streamFromConfig = function () {
-  var self = this;
-  var st = { name: 'Поток 1' };
-  st.langvocal = self.config.get('wave_langvocal') || 'all';
-  st.popular = String(self.config.get('wave_popular') || 'null');
-  st.mood = self.config.get('wave_mood') || 'neutral';
-  st.energy = self.config.get('wave_energy') || 'neutral';
-  st.genres = {};
-  for (var i = 0; i < WAVE_GENRES.length; i++) {
-    st.genres[WAVE_GENRES[i].name] = self.config.get('wave_g_' + WAVE_GENRES[i].name) !== false;
-  }
-  return st;
-};
-
-// Разовая миграция: нет streams.json — текущая волна становится «Поток 1»
-Zvuk.prototype._streamsMigrate = function () {
-  var self = this;
-  try {
-    var data = self._streamsLoad();
-    if (data) {
-      var nm = data.active || data.streams[0].name;
-      self.logger.info('ZVUK: активный поток: «' + nm + '»');
-      return;
-    }
-    var st = self._streamFromConfig();
-    data = { active: st.name, streams: [st] };
-    self._atomicWrite(self._streamsPath(), JSON.stringify(data, null, 2));
-    self.logger.info('ZVUK: миграция потоков — текущая волна сохранена как «' + st.name + '»');
-  } catch (e) {
-    self.logger.error('ZVUK: миграция потоков не удалась: ' + e);
-  }
 };
 
 Zvuk.prototype._streamsSave = function (data) {
   var self = this;
-  self._atomicWrite(self._streamsPath(), JSON.stringify(data, null, 2));
+  self._atomicWrite(self._streamsPath, JSON.stringify(data, null, 2));
+};
+
+// Снимок текущей волны из старых ключей config — источник миграции и зеркала
+Zvuk.prototype._streamFromConfig = function (name) {
+  var self = this;
+  var genres = {};
+  WAVE_GENRES.forEach(function (x) { genres[x.name] = self.config.get('wave_g_' + x.name) !== false; });
+  return {
+    name: name || 'Поток 1',
+    langvocal: self.config.get('wave_langvocal') || 'all',
+    popular: self.config.get('wave_popular') || 'null',
+    mood: self.config.get('wave_mood') || 'neutral',
+    energy: self.config.get('wave_energy') || 'neutral',
+    genres: genres
+  };
+};
+
+// Разовая миграция: если streams.json нет — текущая волна становится «Поток 1»
+Zvuk.prototype._streamsMigrate = function () {
+  var self = this;
+  var data = self._streamsLoad();
+  if (data) { return data; }
+  data = { active: 0, streams: [self._streamFromConfig('Поток 1')] };
+  self._streamsSave(data);
+  self.logger.info('ZVUK: миграция потоков — текущая волна сохранена как «Поток 1»');
+  return data;
 };
 
 Zvuk.prototype._streamsGetActive = function () {
   var self = this;
-  var data = self._streamsLoad();
-  if (data && Array.isArray(data.streams) && data.streams.length) {
-    var name = data.active || data.streams[0].name;
-    for (var i = 0; i < data.streams.length; i++) {
-      if (data.streams[i].name === name) { return data.streams[i]; }
-    }
-    return data.streams[0];
-  }
-  return null;
+  var data = self._streamsLoad() || self._streamsMigrate();
+  return data.streams[data.active] || data.streams[0];
 };
 
-// Зеркало сохранения: настройки формы → активный поток (старые ключи остаются как страховка)
+// Зеркало настроек: после «Сохранить» значения едут в активный поток
 Zvuk.prototype._streamsMirrorFromConfig = function () {
   var self = this;
-  try {
-    var data = self._streamsLoad();
-    if (!data) { data = { active: 'Поток 1', streams: [self._streamFromConfig()] }; }
-    var name = data.active || data.streams[0].name;
-    var st = self._streamFromConfig();
-    st.name = name;
-    for (var i = 0; i < data.streams.length; i++) {
-      if (data.streams[i].name === name) { data.streams[i] = st; break; }
-    }
+  var data = self._streamsLoad();
+  if (!data) { return; }
+  var cur = data.streams[data.active];
+  if (!cur) { return; }
+  var fresh = self._streamFromConfig(cur.name);
+  if (JSON.stringify(fresh) !== JSON.stringify(cur)) {
+    data.streams[data.active] = fresh;
     self._streamsSave(data);
-    self.logger.info('ZVUK: настройки волны сохранены в поток «' + name + '»');
-  } catch (e) {
-    self.logger.error('ZVUK: зеркало потоков не сработало: ' + e);
+    self.logger.info('ZVUK: поток «' + cur.name + '» обновлён из настроек');
   }
 };
 
@@ -2161,7 +2137,6 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 service: 'zvuk',
                 type: 'item-no-action',
                 title: 'Избранное',
-                icon: 'fa fa-heart',
                 albumart: '/albumart?sourceicon=music_service/zvuk/icons/favorites.png',
                 uri: 'zvuk/favorites'
               },
@@ -2169,7 +2144,6 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 service: 'zvuk',
                 type: 'item-no-action',
                 title: 'Плейлисты',
-                icon: 'fa fa-list',
                 albumart: '/albumart?sourceicon=music_service/zvuk/icons/playlists.png',
                 uri: 'zvuk/playlists'
               },
@@ -2177,7 +2151,6 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 service: 'zvuk',
                 type: 'item-no-action',
                 title: 'Исполнители',
-                icon: 'fa fa-user',
                 albumart: '/albumart?sourceicon=music_service/zvuk/icons/artists.png',
                 uri: 'zvuk/artists'
               },
@@ -2185,8 +2158,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 service: 'zvuk',
                 type: 'item-no-action',
                 title: 'Альбомы',
-                // v0.0.25: fa-music — есть в FA4 Volumio, рисуется тем же серым, что соседи
-                icon: 'fa fa-music',
+                // v0.0.83: иконка albums.png из комплекта, как у радио
                 albumart: '/albumart?sourceicon=music_service/zvuk/icons/albums.png',
                 uri: 'zvuk/albums'
               },
@@ -2194,7 +2166,6 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 service: 'zvuk',
                 type: 'item-no-action',
                 title: 'Подкасты',
-                icon: 'fa fa-podcast',
                 albumart: '/albumart?sourceicon=music_service/zvuk/icons/podcasts.png',
                 uri: 'zvuk/podcasts'
               },
@@ -2202,7 +2173,6 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 service: 'zvuk',
                 type: 'item-no-action',
                 title: 'Книги',
-                icon: 'fa fa-book',
                 albumart: '/albumart?sourceicon=music_service/zvuk/icons/books.png',
                 uri: 'zvuk/books'
               },
@@ -2210,7 +2180,6 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 service: 'zvuk',
                 type: 'folder',
                 title: 'Радио',
-                icon: 'fa fa-bullhorn',
                 albumart: '/albumart?sourceicon=music_service/zvuk/icons/radio_stations.png',
                 uri: 'zvuk/radio'
               },
@@ -2218,7 +2187,6 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 service: 'zvuk',
                 type: 'folder',
                 title: 'Мой поток',
-                icon: 'fa fa-rss',
                 albumart: '/albumart?sourceicon=music_service/zvuk/icons/my_streams.png',
                 uri: 'zvuk/wave'
               }
@@ -2912,10 +2880,9 @@ Zvuk.prototype.updateAndRestart = function () {
 // v0.0.64: иконки докачиваются как бинарники и НЕ критичны для обновления
 Zvuk.prototype._fetchIcons = function (remoteVersion, fetched) {
   var self = this;
-  var icons = ['icons/radio_fm.png', 'icons/radio_digital.png', 'icons/zvuk.png',
-      'icons/albums.png', 'icons/artists.png', 'icons/books.png', 'icons/favorites.png',
-      'icons/my_streams.png', 'icons/playlists.png', 'icons/podcasts.png',
-      'icons/radio_stations.png'];
+  var icons = ['icons/zvuk.png', 'icons/albums.png', 'icons/artists.png', 'icons/books.png',
+    'icons/favorites.png', 'icons/my_streams.png', 'icons/playlists.png', 'icons/podcasts.png',
+    'icons/radio_stations.png', 'icons/radio_fm.png', 'icons/radio_digital.png'];
   function next(i) {
     if (i >= icons.length) { self._applyUpdate(remoteVersion, fetched); return; }
     self._rawBin(icons[i]).then(function (buf) {
