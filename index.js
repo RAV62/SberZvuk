@@ -186,7 +186,7 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.96 запущен (мультипоток: волна играет поток своей папки — свой набор фильтров, дозаправка продолжает его)');
+  self.logger.info('ZVUK: плагин v0.0.97 запущен (мультипоток: волна играет поток своей папки — свой набор фильтров, дозаправка продолжает его)');
   // v0.0.82: хранилище потоков — миграция текущей волны в «Поток 1» при первом запуске
   try { self._streamsMigrate(); var _sa = self._streamsGetActive(); self.logger.info('ZVUK: активный поток: ' + (_sa && _sa.name ? _sa.name : 'Поток 1')); } catch (e) { self.logger.error('ZVUK: старт потоков: ' + e); }
 
@@ -2802,8 +2802,8 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
           title: 'Радио',
           availableListViews: ['grid', 'list'],
           items: [
-            { service: 'zvuk', type: 'folder', title: 'FM-радио', icon: 'fa fa-broadcast-tower', albumart: '/albumart?sourceicon=music_service/zvuk/icons/radio_fm.png', uri: 'zvuk/radio/group/fm' },
-            { service: 'zvuk', type: 'folder', title: 'Цифровые станции', icon: 'fa fa-satellite-dish', albumart: '/albumart?sourceicon=music_service/zvuk/icons/radio_digital.png', uri: 'zvuk/radio/group/digital' }
+            { service: 'zvuk', type: 'folder', title: 'FM-радио', albumart: '/albumart?sourceicon=music_service/zvuk/icons/radio_fm.png', uri: 'zvuk/radio/group/fm' },
+            { service: 'zvuk', type: 'folder', title: 'Цифровые станции', albumart: '/albumart?sourceicon=music_service/zvuk/icons/radio_digital.png', uri: 'zvuk/radio/group/digital' }
           ]
         }]
       }
