@@ -10,6 +10,7 @@ const vconf = require('v-conf');
 module.exports = Zvuk;
 
 const Radio = require('./radio.js');
+const WaveIcons = require('./wave_icons.js'); // v0.0.94: иконки потоков
 
 // v0.0.59: штамп сборки — радио-модуль выровнен с книжным gql (только штамп, логика без изменений)
 
@@ -141,6 +142,8 @@ Zvuk.prototype.getPluginId = function () {
 Zvuk.prototype.onVolumioStart = function () {
   var self = this;
   var defer = libQ.defer();
+  // v0.0.94: пересборка иконок потоков при старте плагина
+  try { WaveIcons.buildAll(self._streamsLoad() || self._streamsMigrate(), WAVE_GENRES); } catch (e) { }
 
   try {
     var configFile = '/data/configuration/music_service/zvuk/config.json';
@@ -182,7 +185,7 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.92 запущен (мультипоток: волна играет поток своей папки — свой набор фильтров, дозаправка продолжает его)');
+  self.logger.info('ZVUK: плагин v0.0.94 запущен (мультипоток: волна играет поток своей папки — свой набор фильтров, дозаправка продолжает его)');
   // v0.0.82: хранилище потоков — миграция текущей волны в «Поток 1» при первом запуске
   try { self._streamsMigrate(); var _sa = self._streamsGetActive(); self.logger.info('ZVUK: активный поток: ' + (_sa && _sa.name ? _sa.name : 'Поток 1')); } catch (e) { self.logger.error('ZVUK: старт потоков: ' + e); }
 
@@ -1699,6 +1702,8 @@ Zvuk.prototype._streamsLoad = function () {
 Zvuk.prototype._streamsSave = function (data) {
   var self = this;
   self._atomicWrite(self._streamsPath, JSON.stringify(data, null, 2));
+  // v0.0.94: иконки потоков пересобираются при любом изменении списка
+  try { WaveIcons.buildAll(data, WAVE_GENRES); } catch (e) { }
 };
 
 // Снимок текущей волны из старых ключей config — источник миграции и зеркала
@@ -2425,7 +2430,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
         service: 'zvuk',
         type: 'folder',
         title: st.name || ('Поток ' + (idx + 1)),
-        albumart: '/albumart?sourceicon=music_service/zvuk/icons/my_streams.png',
+        albumart: '/albumart?sourceicon=music_service/zvuk/icons/' + (fs.existsSync(path.join(__dirname, 'icons', 'wave_' + idx + '.png')) ? 'wave_' + idx + '.png' : 'my_streams.png'),
         uri: 'zvuk/wave/' + idx
       };
     });

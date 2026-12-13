@@ -1,3 +1,7 @@
 # секреты и локальные конфиги
 *.local.json
 node_modules/
+
+# v0.0.94: сгенерированные иконки потоков
+icons/wave_[0-9]*.png
+icons/wave_[0-9]*.json
