@@ -1,5 +1,5 @@
 'use strict';
-// v0.0.94: генератор иконок потоков «Мой поток».
+// v0.0.95: генератор иконок потоков «Мой поток».
 // База — по langvocal (глобус/флаги/флаг РФ/винил), полоски — по mood (левая
 // колонка) и energy (правая), подпись жанров — по правилам владельца:
 // фильтров нет или выбраны все жанры — МИКС; влезает в две строки — перечисление;
@@ -23,8 +23,11 @@ const BASES = {
 
 // Прямоугольники полосок [x0, y0, x1, y1] — замер по подложкам 1001x1001.
 // Левая колонка: малая, средняя, большая. Правая — зеркально.
-const BARS_L = [[54,382,79,481],[80,328,148,531],[171,261,239,590]];
-const BARS_R = [[800,261,836,591],[859,324,919,531],[920,381,953,481]];
+// Прямоугольники сняты с подложек 1001x1001 программным замером (v0.0.95):
+// серое ядро #D9DADA, запас 1px на мягкий край. Левая колонка: малая, средняя,
+// большая. Правая — зеркально: рост полосок от внешнего края к центру.
+const BARS_L = [[53,380,91,483],[110,323,149,532],[169,260,208,591]];
+const BARS_R = [[915,380,954,483],[858,323,896,532],[798,260,837,592]];
 
 const MOOD_LEVEL = { sad: 1, neutral: 2, fun: 3 };
 const ENERGY_LEVEL = { calm: 1, neutral: 2, energy: 3 };
@@ -60,7 +63,7 @@ function labelFor(st, WAVE_GENRES) {
     if (textWidth(cand) <= FIELD_W) { cur = cand; continue; }
     if (!cur) return null;                 // одно слово шире поля
     lines.push(cur);
-    if (lines.length >= 2) return null;    // в две строки не влезает
+    if (lines.length >= 3) return null;    // в три строки не влезает
     cur = words[i];
     if (textWidth(cur) > FIELD_W) return null;
   }
@@ -101,18 +104,24 @@ function buildOne(idx, st, WAVE_GENRES) {
   const out = path.join(ICONS_DIR, 'wave_' + idx + '.png');
   const hashFile = path.join(ICONS_DIR, 'wave_' + idx + '.json');
   const label = labelFor(st, WAVE_GENRES) || 'МИКС';
-  const params = JSON.stringify({ v: 1, l: st && st.langvocal, m: st && st.mood, e: st && st.energy, t: label });
+  const params = JSON.stringify({ v: 2, l: st && st.langvocal, m: st && st.mood, e: st && st.energy, t: label });
   try {
     if (fs.existsSync(out) && fs.existsSync(hashFile) && fs.readFileSync(hashFile, 'utf8') === params) return;
   } catch (e) { }
 
   const hasFont = fs.existsSync(FONT_PATH);
-  const tf = path.join(ICONS_DIR, '.wave_label_' + idx + '.txt');
+  // v0.0.95: каждая строка — свой drawtext со своим центрированием
+  // (общий drawtext центрирует блок, и вторая строка уводит первую влево)
+  const tfs = [];
   let vf = barFilter(st);
   if (hasFont) {
-    fs.writeFileSync(tf, label);
-    vf += ",drawtext=fontfile='" + FONT_PATH + "':textfile='" + tf + "':fontsize=" + FONT_SIZE +
-      ":fontcolor=" + TEXT_COLOR + ":x=(w-text_w)/2:y=" + TEXT_Y + ":line_spacing=" + LINE_SPACING;
+    label.split('\n').forEach(function (ln, li) {
+      const tf = path.join(ICONS_DIR, '.wave_label_' + idx + '_' + li + '.txt');
+      fs.writeFileSync(tf, ln);
+      tfs.push(tf);
+      vf += ",drawtext=fontfile='" + FONT_PATH + "':textfile='" + tf + "':fontsize=" + FONT_SIZE +
+        ":fontcolor=" + TEXT_COLOR + ":x=(w-text_w)/2:y=" + (TEXT_Y + li * (FONT_SIZE + LINE_SPACING));
+    });
   }
   try {
     let ok = ffmpegRun(src, vf, out);
@@ -125,7 +134,7 @@ function buildOne(idx, st, WAVE_GENRES) {
       fs.copyFileSync(src, out);
     }
   } finally {
-    try { if (fs.existsSync(tf)) fs.unlinkSync(tf); } catch (e) { }
+    tfs.forEach(function (tf) { try { if (fs.existsSync(tf)) fs.unlinkSync(tf); } catch (e) { } });
   }
   try { fs.writeFileSync(hashFile, params); } catch (e) { }
 }

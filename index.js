@@ -33,7 +33,7 @@ const Q_PERSONAL_WAVE = 'query getPersonalWave($contentInput: PersonalWaveConten
 // v0.0.73: жанры волны — сняты с сайта по HAR (снимок 11.txt): массив объектов {name, type:'LVL1'}
 var WAVE_GENRES = [
   { name: 'classical',              label: 'Классическая' },
-  { name: 'easy_listening_ambient', label: 'Лёгкая музыка / эмбиент' },
+  { name: 'easy_listening_ambient', label: 'Лёгкая' },
   { name: 'electronic',             label: 'Электронная' },
   { name: 'folk_world_country',     label: 'Фолк, мир, кантри' },
   { name: 'hip_hop',                label: 'Хип-хоп' },
