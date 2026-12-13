@@ -266,7 +266,7 @@ Radio.prototype._ensureLogoBg = function () {
   var stamp = path.join(self.iconsDir, '.bgver');
   var stampVer = '';
   try { stampVer = fs.readFileSync(stamp, 'utf8').trim(); } catch (e) {}
-  if (stampVer !== '0.0.67') {
+  if (stampVer !== '0.0.85') {
     var stale = 0;
     try {
       var files = fs.readdirSync(self.iconsDir);
@@ -280,7 +280,7 @@ Radio.prototype._ensureLogoBg = function () {
       var s0 = self.catalog[j];
       if (s0) { s0.logoBgDone = false; s0.logoBgKey = null; if (s0.logoCdn) { s0.logo = s0.logoCdn; } }
     }
-    try { fs.writeFileSync(stamp, '0.0.67'); } catch (e) {}
+    try { fs.writeFileSync(stamp, '0.0.85'); } catch (e) {}
     if (stale) { self.logger.info('ZVUK-RADIO: устаревших лого удалено: ' + stale + ' — пересборка с подложкой 0.0.67'); }
   }
   var added = 0;
@@ -384,7 +384,7 @@ Radio.prototype._logoProcess = function (st) {
         '-loglevel', 'error', '-y',
         '-f', 'lavfi', '-i', 'color=c=white:s=300x300',
         '-i', tmpIn,
-        '-filter_complex', '[1:v]scale=280:280:force_original_aspect_ratio=decrease[lg];[0:v][lg]overlay=(W-w)/2:(H-h)/2',
+        '-filter_complex', '[1:v]scale=280:280:force_original_aspect_ratio=decrease,eq=brightness=0.10[lg];[0:v][lg]overlay=(W-w)/2:(H-h)/2',
         '-frames:v', '1',
         '-f', 'image2',
         tmpOut
