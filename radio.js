@@ -36,7 +36,7 @@ function Radio(logger, plugin) {
   this.logoActive = 0; // v0.0.69: параллельный конвейер — до 4 одновременно
   this.logoDirty = false;
   // v0.0.39: отпечаток версии — мгновенно видно, какая сборка на устройстве
-  this.logger.info('ZVUK-RADIO: модуль v0.0.72 (каталог fm + digital, белая подложка логотипов; параллельная очередь лого)')
+  this.logger.info('ZVUK-RADIO: модуль v0.0.86 (каталог fm + digital, белая подложка логотипов; параллельная очередь лого)')
 }
 
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -266,12 +266,12 @@ Radio.prototype._ensureLogoBg = function () {
   var stamp = path.join(self.iconsDir, '.bgver');
   var stampVer = '';
   try { stampVer = fs.readFileSync(stamp, 'utf8').trim(); } catch (e) {}
-  if (stampVer !== '0.0.85') {
+  if (stampVer !== '0.0.86') {
     var stale = 0;
     try {
       var files = fs.readdirSync(self.iconsDir);
       for (var k = 0; k < files.length; k++) {
-        if (files[k].slice(0, 6) === 'radio_') { // лого станций и их tmp-остатки; radio_fm/radio_digital не трогаем
+        if (files[k].slice(0, 6) === 'radio_' && files[k].indexOf('_', 6) !== -1) { // только лого станций (radio_<id>_<hash>) и их tmp-остатки; иконки папок radio_fm/radio_digital не трогаем
           try { fs.unlinkSync(path.join(self.iconsDir, files[k])); stale++; } catch (e2) {}
         }
       }
@@ -280,8 +280,8 @@ Radio.prototype._ensureLogoBg = function () {
       var s0 = self.catalog[j];
       if (s0) { s0.logoBgDone = false; s0.logoBgKey = null; if (s0.logoCdn) { s0.logo = s0.logoCdn; } }
     }
-    try { fs.writeFileSync(stamp, '0.0.85'); } catch (e) {}
-    if (stale) { self.logger.info('ZVUK-RADIO: устаревших лого удалено: ' + stale + ' — пересборка с подложкой 0.0.67'); }
+    try { fs.writeFileSync(stamp, '0.0.86'); } catch (e) {}
+    if (stale) { self.logger.info('ZVUK-RADIO: устаревших лого удалено: ' + stale + ' — пересборка с подложкой 0.0.86'); }
   }
   var added = 0;
   var cat = self.catalog;
