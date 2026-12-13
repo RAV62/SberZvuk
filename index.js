@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
-const crypto = require('crypto'); // v0.0.96: git-хэши для автообновления
+const crypto = require('crypto'); // v0.0.98: git-хэши для автообновления
 const libQ = require('kew');
 const exec = require('child_process').exec;
 const vconf = require('v-conf');
@@ -186,7 +186,7 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.97 запущен (мультипоток: волна играет поток своей папки — свой набор фильтров, дозаправка продолжает его)');
+  self.logger.info('ZVUK: плагин v0.0.98 запущен (мультипоток: волна играет поток своей папки — свой набор фильтров, дозаправка продолжает его)');
   // v0.0.82: хранилище потоков — миграция текущей волны в «Поток 1» при первом запуске
   try { self._streamsMigrate(); var _sa = self._streamsGetActive(); self.logger.info('ZVUK: активный поток: ' + (_sa && _sa.name ? _sa.name : 'Поток 1')); } catch (e) { self.logger.error('ZVUK: старт потоков: ' + e); }
 
@@ -1752,7 +1752,7 @@ Zvuk.prototype._streamsAdd = function (name) {
     clean = 'Поток ' + n;
   }
   var st = self._streamFromConfig(clean);
-  WAVE_GENRES.forEach(function (x) { st.genres[x.name] = true; });
+  WAVE_GENRES.forEach(function (x) { st.genres[x.name] = false; });
   data.streams.push(st);
   self._streamsSave(data);
   self.logger.info('ZVUK: поток «' + clean + '» добавлен (всего потоков: ' + data.streams.length + ')');
@@ -3048,14 +3048,14 @@ Zvuk.prototype.updateAndRestart = function () {
     } catch (e) {
       throw new Error('GitHub вернул некорректный package.json');
     }
-    // v0.0.96: сравнение версий больше не блокирует обновление — сверяем файлы
+    // v0.0.98: сравнение версий больше не блокирует обновление — сверяем файлы
     // по git-хэшам из дерева репо: коммит без бампа версии тоже дойдёт до малины.
-    // v0.0.96: список файлов берём из GitHub API (дерево репо) — любой новый файл
+    // v0.0.98: список файлов берём из GitHub API (дерево репо) — любой новый файл
     // попадает в обновление автоматически, вручную держать список больше не нужно.
     var fetched = [];
     var aborted = false;
     var queue = [];      // текстовые файлы к скачиванию
-    var textQueue = [];  // v0.0.96: собирается из дерева репо
+    var textQueue = [];  // v0.0.98: собирается из дерева репо
     var binQueue = [];   // бинарные файлы к скачиванию
     var shaMap = {};     // git-хэши файлов из репо
 
@@ -3072,7 +3072,7 @@ Zvuk.prototype.updateAndRestart = function () {
         'Обновление не удалось: файл ' + f + ' не скачан из репо. Установленная версия не изменена.');
     }
 
-    // v0.0.96: git-blob sha1 локального содержимого — чтобы не качать неизменившееся
+    // v0.0.98: git-blob sha1 локального содержимого — чтобы не качать неизменившееся
     function blobSha(body) {
       var buf = Buffer.isBuffer(body) ? body : Buffer.from(String(body), 'utf8');
       return crypto.createHash('sha1').update('blob ' + buf.length + '\u0000').update(buf).digest('hex');
@@ -3135,7 +3135,7 @@ Zvuk.prototype.updateAndRestart = function () {
   });
 };
 
-// v0.0.96: бинарники (иконки, обложки, шрифты) докачиваются и НЕ критичны для обновления;
+// v0.0.98: бинарники (иконки, обложки, шрифты) докачиваются и НЕ критичны для обновления;
 // список приходит из дерева репо — новые папки и файлы подхватываются автоматически
 Zvuk.prototype._fetchBinaries = function (remoteVersion, fetched, binList) {
   var self = this;
@@ -3153,7 +3153,7 @@ Zvuk.prototype._fetchBinaries = function (remoteVersion, fetched, binList) {
   next(0);
 };
 
-// v0.0.96: полный список файлов репо из GitHub API — заменяет ручной список
+// v0.0.98: полный список файлов репо из GitHub API — заменяет ручной список
 Zvuk.prototype._treeFiles = function () {
   var self = this;
   return self._resolveRepo().then(function (repo) {
@@ -3218,7 +3218,7 @@ Zvuk.prototype._applyUpdate = function (remoteVersion, fetched) {
     self.commandRouter.pushToastMessage('error', 'Звук', 'Обновление не удалось: не удалось записать файлы.');
     return;
   }
-  // v0.0.96: пересборка волны-иконок — сносим кэш, новый код перерисует при рестарте
+  // v0.0.98: пересборка волны-иконок — сносим кэш, новый код перерисует при рестарте
   try {
     var iconsDir = path.join(__dirname, 'icons');
     fs.readdirSync(iconsDir).forEach(function (f) {
