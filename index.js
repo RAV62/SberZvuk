@@ -164,7 +164,11 @@ Zvuk.prototype.onVolumioStart = function () {
 
   // v0.1.3: миграция и иконки — только после загрузки config.json,
   // иначе старые настройки волны теряются и заменяются дефолтами.
-  try { WaveIcons.buildAll(self._streamsLoad() || self._streamsMigrate(), WAVE_GENRES); } catch (e) { }
+  try {
+    WaveIcons.buildAll(self._streamsLoad() || self._streamsMigrate(), WAVE_GENRES);
+  } catch (e) {
+    self.logger.warn('ZVUK: иконки потоков не собраны при старте: ' + e);
+  }
 
   // v0.0.58: каждый файл грузится независимо — падение одного не топит остальные
   var savedChapters = self._loadJsonSafe(self._bookChapterPath, 'реестр глав');
@@ -1876,7 +1880,11 @@ Zvuk.prototype._streamsSave = function (data) {
   var self = this;
   self._atomicWrite(self._streamsPath, JSON.stringify(data, null, 2));
   // v0.0.94: иконки потоков пересобираются при любом изменении списка
-  try { WaveIcons.buildAll(data, WAVE_GENRES); } catch (e) { }
+  try {
+    WaveIcons.buildAll(data, WAVE_GENRES);
+  } catch (e) {
+    self.logger.warn('ZVUK: иконки потоков не пересобраны: ' + e);
+  }
 };
 
 // Снимок текущей волны из старых ключей config — источник миграции и зеркала

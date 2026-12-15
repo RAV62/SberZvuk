@@ -1,8 +1,9 @@
 {
   "name": "zvuk",
-  "version": "0.1.19",
+  "version": "0.1.20",
   "description": "Звук music service for Volumio",
   "main": "index.js",
+  "category": "music_service",
   "author": "RAV62",
   "license": "MIT",
   "dependencies": {

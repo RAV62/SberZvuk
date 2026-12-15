@@ -2,7 +2,11 @@
 
 ## Git
 
-Базовая стабильная точка: тег `v0.1.00-stable`, коммит `3854afb`.
+Актуальные стабильные версии — теги `v*-stable`. Посмотреть последние:
+
+```bash
+git tag -l 'v*-stable' --sort=-v:refname | head -n 5
+```
 
 Каждый этап ведётся отдельно:
 
@@ -16,7 +20,7 @@ Force-push не используется. На время проверки `main
 Локально вернуться на базовую версию:
 
 ```bash
-git checkout v0.1.00-stable
+git checkout <нужный-стабильный-тег>
 ```
 
 Вернуться назад коммитом в `main`:
@@ -68,9 +72,11 @@ volumio vrestart
 Если кнопка обновления не работает, установите предыдущую версию из git-тега вручную:
 
 ```bash
-cd ~/SberZvuk
+cd /home/volumio/SberZvuk
+sudo chown -R volumio:volumio /home/volumio/SberZvuk
 git fetch --tags
-git checkout v0.1.00-stable
+STABLE=$(git tag -l 'v*-stable' --sort=-v:refname | head -n 1)
+git checkout "$STABLE"
 volumio plugin update
 volumio vrestart
 ```
