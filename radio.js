@@ -281,7 +281,7 @@ Radio.prototype._ensureLogoBg = function () {
     try {
       var files = fs.readdirSync(self.iconsDir);
       for (var k = 0; k < files.length; k++) {
-        if (files[k].slice(0, 6) === 'radio_' && files[k].indexOf('_', 6) !== -1) { // только лого станций (radio_<id>_<hash>) и их tmp-остатки; иконки папок radio_fm/radio_digital не трогаем
+        if (/^radio_\d+_[0-9a-f]+\.png$/.test(files[k])) { // только готовые лого станций (radio_<id>_<hash>); иконки папок и tmp-файлы чужих процессов не трогаем
           try { fs.unlinkSync(path.join(self.iconsDir, files[k])); stale++; } catch (e2) {}
         }
       }
@@ -382,8 +382,12 @@ Radio.prototype._logoProcess = function (st) {
   var self = this;
   var name = 'radio_' + String(st.id) + '_' + self._logoHash(st.logoCdn) + '.png';
   var out = path.join(self.iconsDir, name);
-  var tmpIn = out + '.in.png';   // v0.0.67: вход тоже с .png — формат определяется сам
-  var tmpOut = out + '.out.png'; // v0.0.65/67: tmp-имя с .png (ffmpeg не знает формат по .out.tmp)
+  // v0.1.30: уникальные tmp-имена на каждую попытку. Раньше одинаковые .in/.out
+  // мог использовать второй экземпляр плагина (обновление) или повторная задача —
+  // отсюда были ENOENT и «No such file or directory» на части лого.
+  var token = process.pid + '-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+  var tmpIn = out + '.in.' + token + '.png';   // v0.0.67: вход тоже с .png — формат определяется сам
+  var tmpOut = out + '.out.' + token + '.png'; // v0.0.65/67: tmp-имя с .png (ffmpeg не знает формат по .out.tmp)
   return self._logoDownload(st.logoCdn).then(function (buf) {
     fs.writeFileSync(tmpIn, buf);
     return new Promise(function (resolve, reject) {

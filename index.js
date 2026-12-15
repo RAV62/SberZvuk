@@ -2940,6 +2940,12 @@ Zvuk.prototype._watchTags = function () {
     req = mpd.sendMpdCommand('currentsong', []);
   } catch (e) {
     self._watchBusy = false;
+    // Плагин MPD до установки соединения может синхронно бросить
+    // TypeError: Cannot read properties of undefined (reading 'then').
+    // Это штатный старт, следующий тик повторит запрос; лог не засоряем.
+    if (e && /reading 'then'/.test(String(e.message || e))) {
+      return;
+    }
     self._logWatchNotReady('исключение: ' + e);
     return;
   }
