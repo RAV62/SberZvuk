@@ -24,6 +24,8 @@ const Q_TRACKS = 'query getTracks($ids: [ID!]!) { getTracks(ids: $ids) { id titl
 // v0.1.22: сердечко Volumio синхронизируется с коллекцией Звука.
 const M_ADD_TO_COLLECTION = 'mutation addItemToCollection($id: ID, $type: CollectionItemType) { collection { addItem(id: $id, type: $type) } }';
 const M_REMOVE_FROM_COLLECTION = 'mutation removeItemFromCollection($id: ID, $type: CollectionItemType) { collection { removeItem(id: $id, type: $type) } }';
+// v0.1.23: состав коллекции — для сердечек у альбомов, исполнителей, плейлистов и подкастов.
+const Q_COLLECTION_LIKED = 'query userCollection { collection { tracks { id } releases { id } artists { id } playlists { id } podcasts { id } episodes { id } } }';
 // v0.1.16: большие списки id (лайки, книги, плейлисты) режем на части:
 // один тяжёлый getTracks на сотни id рискует не пройти по лимитам GraphQL.
 const TRACKS_BATCH_SIZE = 100;
@@ -1003,13 +1005,54 @@ Zvuk.prototype._getLikedTracks = function () {
     });
 };
 
-// v0.1.22: отметка «сердечко» в Volumio дублируется в коллекцию Звука.
-Zvuk.prototype._setTrackLikedOnZvuk = function (trackId, liked) {
+// v0.1.23: состав коллекции для сердечек у альбомов, исполнителей,
+// плейлистов и подкастов. Кэш на 30 секунд, сбрасывается после лайка.
+Zvuk.prototype._getLikedSets = function (force) {
+  var self = this;
+  var now = Date.now();
+  if (!force && self._likedSets && (now - (self._likedSetsAt || 0)) < 30000) {
+    return libQ.resolve(self._likedSets);
+  }
+  return self._gql(Q_COLLECTION_LIKED, 'userCollection', {})
+    .then(function (data) {
+      var collection = data.collection || {};
+      var sets = {};
+      ['tracks', 'releases', 'artists', 'playlists', 'podcasts', 'episodes'].forEach(function (key) {
+        var set = {};
+        (collection[key] || []).forEach(function (row) {
+          if (row && row.id !== undefined && row.id !== null) { set[String(row.id)] = true; }
+        });
+        sets[key] = set;
+      });
+      self._likedSets = sets;
+      self._likedSetsAt = Date.now();
+      return sets;
+    })
+    .fail(function (e) {
+      self.logger.warn('ZVUK: не удалось получить коллекцию для сердечек: ' + e);
+      return { tracks: {}, releases: {}, artists: {}, playlists: {}, podcasts: {}, episodes: {} };
+    });
+};
+
+Zvuk.prototype._invalidateLikedSets = function () {
+  this._likedSets = null;
+  this._likedSetsAt = 0;
+};
+
+// URI Звука → тип элемента коллекции Звука.
+Zvuk.prototype._favouriteTargetFromUri = function (uri) {
+  if (typeof uri !== 'string') { return null; }
+  var m = uri.match(/^zvuk\/(track|release|artist|playlist|podcast)\/(\d+)(?:[\/?#]|$)/);
+  return m ? { type: m[1], id: m[2] } : null;
+};
+
+// v0.1.22/0.1.23: отметка «сердечко» в Volumio дублируется в коллекцию Звука.
+Zvuk.prototype._setLikedOnZvuk = function (type, id, liked) {
   var self = this;
   return self._gql(
     liked ? M_ADD_TO_COLLECTION : M_REMOVE_FROM_COLLECTION,
     liked ? 'addItemToCollection' : 'removeItemFromCollection',
-    { id: String(trackId), type: 'track' }
+    { id: String(id), type: type }
   );
 };
 
@@ -1027,16 +1070,31 @@ Zvuk.prototype.addToFavourites = function (data) {
   var self = this;
   var uri = data && data.uri;
   if (!uri) { return libQ.resolve(); }
-  var trackId = self._trackIdFromUri(uri);
+  var target = self._favouriteTargetFromUri(uri);
   var addLocal = function () { return self._addLocalFavourite(uri); };
 
   // Радио, книги и прочие не-треки по-прежнему только локальное избранное.
-  if (!trackId) { return addLocal(); }
+  if (!target) { return addLocal(); }
 
-  return self._setTrackLikedOnZvuk(trackId, true)
-    .then(function () { return addLocal(); })
+  // Альбомы, исполнители, плейлисты и подкасты — только коллекция Звука:
+  // для них в локальном избранном Volumio нет подходящего элемента.
+  if (target.type !== 'track') {
+    return self._setLikedOnZvuk(target.type, target.id, true)
+      .then(function () { self._invalidateLikedSets(); })
+      .fail(function (e) {
+        self.logger.error('ZVUK: лайк ' + target.type + ' ' + target.id + ' не отправлен: ' + e);
+        self.commandRouter.pushToastMessage('error', 'Звук',
+          'Не удалось добавить в избранное Звука: ' + (e && e.message ? e.message : e));
+      });
+  }
+
+  return self._setLikedOnZvuk('track', target.id, true)
+    .then(function () {
+      self._invalidateLikedSets();
+      return addLocal();
+    })
     .fail(function (e) {
-      self.logger.error('ZVUK: лайк трека ' + trackId + ' не отправлен: ' + e);
+      self.logger.error('ZVUK: лайк трека ' + target.id + ' не отправлен: ' + e);
       self.commandRouter.pushToastMessage('error', 'Звук',
         'Трек добавлен в избранное Volumio, но не отмечен в Звуке: ' + (e && e.message ? e.message : e));
       return addLocal();
@@ -1045,13 +1103,14 @@ Zvuk.prototype.addToFavourites = function (data) {
 
 Zvuk.prototype.removeFromFavourites = function (data) {
   var self = this;
-  var trackId = self._trackIdFromUri(data && data.uri);
-  if (!trackId) { return libQ.resolve(); }
-  return self._setTrackLikedOnZvuk(trackId, false)
+  var target = self._favouriteTargetFromUri(data && data.uri);
+  if (!target) { return libQ.resolve(); }
+  return self._setLikedOnZvuk(target.type, target.id, false)
+    .then(function () { self._invalidateLikedSets(); })
     .fail(function (e) {
-      self.logger.error('ZVUK: снятие лайка трека ' + trackId + ' не отправлено: ' + e);
+      self.logger.error('ZVUK: снятие лайка ' + target.type + ' ' + target.id + ' не отправлено: ' + e);
       self.commandRouter.pushToastMessage('error', 'Звук',
-        'Не удалось убрать трек из избранного Звука: ' + (e && e.message ? e.message : e));
+        'Не удалось убрать из избранного Звука: ' + (e && e.message ? e.message : e));
     });
 };
 
@@ -2842,7 +2901,8 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
             var art = cover(a);
             return {
               service: 'zvuk',
-              type: 'folder',
+              type: 'folder-with-favourites',
+              favourite: true,
               title: a.title,
               albumart: art,
               icon: art ? undefined : 'fa fa-user',
@@ -2878,31 +2938,37 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
     var artId = uri.replace('zvuk/artist/', '');
     self._getArtistReleases(artId)
       .then(function (a) {
-        var items = (a.releases || [])
-          .filter(function (r) { return r && r.id !== undefined; })
-          .map(function (r) {
-            // запоминаем родителя для честной кнопки «назад» у релиза
-            self._releaseParents[String(r.id)] = String(artId);
-            var art = cover(r);
-            return {
-              service: 'zvuk',
-              type: 'folder',
-              title: r.title || 'Релиз ' + r.id,
-              albumart: art,
-              icon: art ? undefined : 'fa fa-music',
-              uri: 'zvuk/release/' + r.id
-            };
-          });
-        if (!items.length) {
-          items = [{
-            service: 'zvuk', type: 'item-no-action',
-            title: 'Релизов пока нет', icon: 'fa fa-info-circle', uri: ''
-          }];
-        }
+        return self._getLikedSets().then(function (liked) {
+          var items = (a.releases || [])
+            .filter(function (r) { return r && r.id !== undefined; })
+            .map(function (r) {
+              // запоминаем родителя для честной кнопки «назад» у релиза
+              self._releaseParents[String(r.id)] = String(artId);
+              var art = cover(r);
+              return {
+                service: 'zvuk',
+                type: 'folder-with-favourites',
+                favourite: !!(liked.releases && liked.releases[String(r.id)]),
+                title: r.title || 'Релиз ' + r.id,
+                albumart: art,
+                icon: art ? undefined : 'fa fa-music',
+                uri: 'zvuk/release/' + r.id
+              };
+            });
+          if (!items.length) {
+            items = [{
+              service: 'zvuk', type: 'item-no-action',
+              title: 'Релизов пока нет', icon: 'fa fa-info-circle', uri: ''
+            }];
+          }
+          return { title: a.title, items: items };
+        });
+      })
+      .then(function (res) {
         defer.resolve({
           navigation: {
             prev: { uri: 'zvuk/artists' },
-            lists: [{ title: a.title || 'Артист', availableListViews: ['grid', 'list'], items: items }]
+            lists: [{ title: res.title || 'Артист', availableListViews: ['grid', 'list'], items: res.items }]
           }
         });
       })
@@ -2951,7 +3017,8 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
             var art = cover(r);
             return {
               service: 'zvuk',
-              type: 'folder',
+              type: 'folder-with-favourites',
+              favourite: true,
               title: r.title || 'Релиз ' + r.id,
               albumart: art,
               icon: art ? undefined : 'fa fa-music',
@@ -2992,7 +3059,8 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
             var art = cover(p);
             return {
               service: 'zvuk',
-              type: 'folder',
+              type: 'folder-with-favourites',
+              favourite: true,
               title: p.title,
               albumart: art,
               icon: art ? undefined : 'fa fa-podcast',
