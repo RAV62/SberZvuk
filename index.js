@@ -49,6 +49,7 @@ var WAVE_GENRES = [
   { name: 'rock',                   label: 'Рок' },
   { name: 'soundtrack',             label: 'Саундтреки' }
 ];
+var BROWSE_SOURCE_NAME = 'Звук';
 const WAVE_BATCH = 10; // размер порции персонального потока
 // v0.0.56: заголовки строк запуска книги
 var BOOK_RESUME_TITLE = 'Продолжить с автозакладки';
@@ -218,7 +219,7 @@ Zvuk.prototype.onStart = function () {
 
   // Регистрация источника «Звук» в сетке источников
   self.commandRouter.volumioAddToBrowseSources({
-    name: 'Звук',
+    name: BROWSE_SOURCE_NAME,
     uri: 'zvuk',
     plugin_type: 'music_service',
     plugin_name: 'zvuk',
@@ -233,33 +234,45 @@ Zvuk.prototype.onStop = function () {
   var self = this;
   var defer = libQ.defer();
 
-  // Убираем источник из сетки, когда плагин остановлен
-  self.commandRouter.volumioRemoveBrowseSources('zvuk');
-  // v0.0.26: гасим ffmpeg-мосты радио
-  try { self.radio.stopAllBridges(); } catch (e) {}
-  // v0.0.36: мост книги гасится вместе со всеми
-  try { self.radio.stopBookBridge(); } catch (e) {}
-  // v0.0.35: мост книги — тот же реестр мостов, гасится вместе со всеми
-  self._bookBridgeActive = false;
-  // v0.0.55: сохраняем последнее место и гасим таймеры закладок
-  try { self._saveBookMarkNow(); } catch (e) {}
-  if (self._marksTimer) { clearInterval(self._marksTimer); self._marksTimer = null; }
-  if (self._marksCleanupTimer) { clearInterval(self._marksCleanupTimer); self._marksCleanupTimer = null; }
-  if (self._marksCleanupKickTimer) { clearTimeout(self._marksCleanupKickTimer); self._marksCleanupKickTimer = null; }
-  if (self._radioWarmTimer) { clearTimeout(self._radioWarmTimer); self._radioWarmTimer = null; }
-  // v0.1.6: останавливаем догляд и снимаем фильтр состояния, иначе после
-  // отключения плагина продолжается опрос MPD, а при повторном включении
-  // обёртки накапливаются.
-  self._tagWatchActive = false;
-  if (self._tagWatchTimer) { clearInterval(self._tagWatchTimer); self._tagWatchTimer = null; }
-  if (self._tagWatchFirstTimer) { clearTimeout(self._tagWatchFirstTimer); self._tagWatchFirstTimer = null; }
-  (self._retagTimers || []).forEach(function (t) { clearTimeout(t); });
-  self._retagTimers = [];
-  self._retagInfo = null;
-  self._watchBusy = false;
-  self._waveActive = false;
-  self._wavePlayingIdx = null;
-  try { self._restoreStateFilter(); } catch (e) {}
+  try {
+    // Убираем источник из сетки, когда плагин остановлен.
+    // В Volumio 4 метод называется volumioRemoveToBrowseSources;
+    // если его нет, пробуем старое имя для совместимости.
+    if (self.commandRouter) {
+      var removeSource = self.commandRouter.volumioRemoveToBrowseSources ||
+        self.commandRouter.volumioRemoveBrowseSources;
+      if (typeof removeSource === 'function') {
+        removeSource.call(self.commandRouter, BROWSE_SOURCE_NAME);
+      }
+    }
+    // v0.0.26: гасим ffmpeg-мосты радио
+    try { self.radio.stopAllBridges(); } catch (e) {}
+    // v0.0.36: мост книги гасится вместе со всеми
+    try { self.radio.stopBookBridge(); } catch (e) {}
+    // v0.0.35: мост книги — тот же реестр мостов, гасится вместе со всеми
+    self._bookBridgeActive = false;
+    // v0.0.55: сохраняем последнее место и гасим таймеры закладок
+    try { self._saveBookMarkNow(); } catch (e) {}
+    if (self._marksTimer) { clearInterval(self._marksTimer); self._marksTimer = null; }
+    if (self._marksCleanupTimer) { clearInterval(self._marksCleanupTimer); self._marksCleanupTimer = null; }
+    if (self._marksCleanupKickTimer) { clearTimeout(self._marksCleanupKickTimer); self._marksCleanupKickTimer = null; }
+    if (self._radioWarmTimer) { clearTimeout(self._radioWarmTimer); self._radioWarmTimer = null; }
+    // v0.1.6: останавливаем догляд и снимаем фильтр состояния, иначе после
+    // отключения плагина продолжается опрос MPD, а при повторном включении
+    // обёртки накапливаются.
+    self._tagWatchActive = false;
+    if (self._tagWatchTimer) { clearInterval(self._tagWatchTimer); self._tagWatchTimer = null; }
+    if (self._tagWatchFirstTimer) { clearTimeout(self._tagWatchFirstTimer); self._tagWatchFirstTimer = null; }
+    (self._retagTimers || []).forEach(function (t) { clearTimeout(t); });
+    self._retagTimers = [];
+    self._retagInfo = null;
+    self._watchBusy = false;
+    self._waveActive = false;
+    self._wavePlayingIdx = null;
+    try { self._restoreStateFilter(); } catch (e) {}
+  } catch (e) {
+    self.logger.error('ZVUK: onStop: ' + e);
+  }
 
   defer.resolve({});
   return defer.promise;
