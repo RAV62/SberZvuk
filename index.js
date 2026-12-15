@@ -409,7 +409,12 @@ Zvuk.prototype.saveOptions = function (data) {
 
   try {
     if (data && data.token !== undefined) {
-      self.config.set('token', data.token);
+      // v0.1.4: скрытое поле токена приходит пустым при каждом «Сохранить».
+      // Принимаем только непустое значение; очистка — отдельной кнопкой clearToken.
+      var newToken = (typeof data.token === 'string') ? data.token.trim() : '';
+      if (newToken) {
+        self.config.set('token', newToken);
+      }
     }
     if (data && data.quality) {
       var q = (typeof data.quality === 'object') ? (data.quality.value || '') : data.quality;
