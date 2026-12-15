@@ -546,7 +546,9 @@ Zvuk.prototype.saveOptions = function (data) {
     if (_waveTouched) {
       try { self._streamsMirrorFromConfig(_saveSel); } catch (e) { self.logger.error('ZVUK: зеркало потоков: ' + e); }
     }
+    var _oldToken = self.token;
     self.token = self.config.get('token') || null;
+    if (self.token !== _oldToken) { self._resetUserCaches(); }
     self.logger.info('ZVUK: options saved, token set: ' + (self.token ? 'yes' : 'no') +
       ', quality: ' + self.config.get('quality') +
       ', langvocal: ' + self.config.get('wave_langvocal') +
@@ -1206,6 +1208,14 @@ Zvuk.prototype.removeFromFavourites = function (data) {
 };
 
 // v0.1.26: свежие секции и фильтры Звука из /sapi/grid по токену пользователя.
+Zvuk.prototype._resetUserCaches = function () {
+  this._sapiGridCache = {};
+  this._gridTitles = {};
+  this._gridSectionTitles = {};
+  this._likedSets = null;
+  this._likedSetsAt = 0;
+};
+
 Zvuk.prototype._getSapiGrid = function (name, force) {
   var self = this;
   if (!self.token) {
@@ -1368,10 +1378,10 @@ Zvuk.prototype._gridSectionFolders = function (gridName, grid) {
   return items;
 };
 
-Zvuk.prototype._getRootSections = function () {
+Zvuk.prototype._getRootSections = function (force) {
   var self = this;
   function safeGrid(name) {
-    return self._getSapiGrid(name).fail(function (e) {
+    return self._getSapiGrid(name, force).fail(function (e) {
       self.logger.warn('ZVUK: grid ' + name + ': ' + e);
       return { page: { sections: [] } };
     });
@@ -3269,7 +3279,8 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
         });
       });
   } else if (uri === 'zvuk/editorial') {
-    self._getRootSections()
+    self._resetUserCaches();
+    self._getRootSections(true)
       .then(function (items) {
         items.push({
           service: 'zvuk',
@@ -3874,6 +3885,7 @@ Zvuk.prototype.clearToken = function () {
   try {
     self.config.set('token', '');
     self.token = null;
+    self._resetUserCaches();
     self.logger.info('ZVUK: token cleared');
     self.commandRouter.pushToastMessage('success', 'Звук', 'Токен стёрт. Загрузите новый в настройках.');
     self._pushUIConfig();
