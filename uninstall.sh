@@ -4,7 +4,7 @@ python3 - <<'EOF'
 import json
 import os
 
-PLUGINS_JSON = "/data/plugins/plugins.json"
+PLUGINS_JSON = "/data/configuration/plugins.json"
 if os.path.isfile(PLUGINS_JSON):
     with open(PLUGINS_JSON) as f:
         try:
