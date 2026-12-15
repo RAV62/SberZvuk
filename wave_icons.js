@@ -2,8 +2,9 @@
 // v0.0.95: генератор иконок потоков «Мой поток».
 // База — по langvocal (глобус/флаги/флаг РФ/винил), полоски — по mood (левая
 // колонка, зелёные) и energy (правая, оранжевые), подпись жанров — по правилам владельца:
-// фильтров нет или выбраны все жанры — МИКС; влезает в две строки — перечисление;
-// не влезает — МИКС. Логотип станции не трогается: перекрашиваются только полоски.
+// все выбранные жанры помещаются в три строки — перечисление;
+// не помещается хотя бы одна буква — МИКС. Строки центрируются по горизонтали.
+// Логотип станции не трогается: перекрашиваются только полоски.
 
 const fs = require('fs');
 const path = require('path');
@@ -37,6 +38,7 @@ const FIELD_W = 880;   // ширина текстового поля
 const TEXT_Y = 700;    // верх первой строки подписи
 const LINE_SPACING = 14;
 const TEXT_COLOR = '0x5B5B5B';
+const MAX_LABEL_LINES = 3;
 
 // Ширины букв DejaVu Sans Bold 64px — перенос считается без рендера
 const GLYPH_W = {"А":49.5,"Б":48.8,"В":48.8,"Г":40.8,"Д":57.0,"Е":43.7,"Ё":43.7,"Ж":78.3,"З":45.5,"И":53.6,"Й":53.6,"К":52.3,"Л":53.2,"М":63.7,"Н":53.6,"О":54.4,"П":53.6,"Р":46.9,"С":47.0,"Т":43.7,"У":49.3,"Ф":63.5,"Х":49.3,"Ц":59.4,"Ч":51.7,"Ш":79.1,"Щ":84.8,"Ъ":60.1,"Ы":66.3,"Ь":48.8,"Э":47.0,"Ю":75.1,"Я":49.3,"0":44.5,"1":44.5,"2":44.5,"3":44.5,"4":44.5,"5":44.5,"6":44.5,"7":44.5,"8":44.5,"9":44.5," ":22.3,"·":24.3,",":24.3,"/":23.4};
@@ -55,7 +57,6 @@ function labelFor(st, WAVE_GENRES) {
     if (st && st.genres && st.genres[g.name]) words.push(String(g.label).toUpperCase());
   });
   if (!words.length) return 'МИКС';
-  if (words.length >= WAVE_GENRES.length) return 'МИКС';
   const lines = [];
   let cur = '';
   for (let i = 0; i < words.length; i++) {
@@ -63,7 +64,7 @@ function labelFor(st, WAVE_GENRES) {
     if (textWidth(cand) <= FIELD_W) { cur = cand; continue; }
     if (!cur) return null;                 // одно слово шире поля
     lines.push(cur);
-    if (lines.length >= 3) return null;    // в три строки не влезает
+    if (lines.length >= MAX_LABEL_LINES) return null; // в три строки не влезает
     cur = words[i];
     if (textWidth(cur) > FIELD_W) return null;
   }
@@ -97,7 +98,11 @@ function barFilter(st) {
 }
 
 function ffmpegRun(src, vf, out) {
-  const res = cp.spawnSync(FFMPEG, ['-y', '-loglevel', 'error', '-i', src, '-vf', vf, out], { encoding: 'utf8' });
+  const res = cp.spawnSync(FFMPEG, ['-y', '-loglevel', 'error', '-i', src, '-vf', vf, out], {
+    encoding: 'utf8',
+    timeout: 20000,
+    maxBuffer: 1024 * 1024
+  });
   return res.status === 0;
 }
 
@@ -108,7 +113,7 @@ function buildOne(idx, st, WAVE_GENRES) {
   const out = path.join(ICONS_DIR, 'wave_' + idx + '.png');
   const hashFile = path.join(ICONS_DIR, 'wave_' + idx + '.json');
   const label = labelFor(st, WAVE_GENRES) || 'МИКС';
-  const params = JSON.stringify({ v: 3, l: st && st.langvocal, m: st && st.mood, e: st && st.energy, t: label });
+  const params = JSON.stringify({ v: 4, l: st && st.langvocal, m: st && st.mood, e: st && st.energy, t: label });
   try {
     if (fs.existsSync(out) && fs.existsSync(hashFile) && fs.readFileSync(hashFile, 'utf8') === params) return;
   } catch (e) { }
@@ -128,19 +133,29 @@ function buildOne(idx, st, WAVE_GENRES) {
     });
   }
   try {
-    let ok = ffmpegRun(src, vf, out);
-    if (!ok && hasFont) {
-      // drawtext может отсутствовать в сборке ffmpeg — собираем без подписи
-      ok = ffmpegRun(src, barFilter(st), out);
+    let fullOk = false;
+    if (hasFont) {
+      fullOk = ffmpegRun(src, vf, out);
     }
-    if (!ok) {
-      // совсем без полосок — логотип цел
-      fs.copyFileSync(src, out);
+    if (!fullOk) {
+      // drawtext может отсутствовать в сборке ffmpeg — собираем без подписи
+      const barsOk = ffmpegRun(src, barFilter(st), out);
+      if (!barsOk) {
+        // совсем без полосок — логотип цел
+        fs.copyFileSync(src, out);
+      }
+    }
+    // Не кэшируем частичный результат (без подписи) и копию исходника:
+    // при следующем запуске генерация должна повториться. Старый .json
+    // тоже убираем, иначе он может скрыть неудачную попытку.
+    if (fullOk && fs.existsSync(out)) {
+      try { fs.writeFileSync(hashFile, params); } catch (e) { }
+    } else {
+      try { if (fs.existsSync(hashFile)) { fs.unlinkSync(hashFile); } } catch (e) { }
     }
   } finally {
     tfs.forEach(function (tf) { try { if (fs.existsSync(tf)) fs.unlinkSync(tf); } catch (e) { } });
   }
-  try { fs.writeFileSync(hashFile, params); } catch (e) { }
 }
 
 // Пересборка всех иконок + подчистка устаревших файлов
@@ -159,4 +174,4 @@ function buildAll(data, WAVE_GENRES) {
   } catch (e) { }
 }
 
-module.exports = { buildAll: buildAll };
+module.exports = { buildAll: buildAll, labelFor: labelFor };
