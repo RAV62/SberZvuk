@@ -948,6 +948,50 @@ Zvuk.prototype._getReleaseTracks = function (releaseId) {
     });
 };
 
+// v0.1.2: Play на папке исполнителя — собираем треки всех его релизов.
+// Повторы одного и того же трека из разных релизов не дублируем.
+Zvuk.prototype._getArtistTracks = function (artistId) {
+  var self = this;
+  return self._getArtistReleases(artistId)
+    .then(function (a) {
+      var releases = [];
+      var releaseSeen = {};
+      ((a && a.releases) || []).forEach(function (r) {
+        if (!r || r.id === undefined || r.id === null) { return; }
+        var rid = String(r.id);
+        if (releaseSeen[rid]) { return; }
+        releaseSeen[rid] = true;
+        releases.push(r);
+      });
+      if (!releases.length) { throw new Error('Звук: у артиста нет релизов'); }
+      self.logger.info('ZVUK: исполнитель ' + artistId + ' — релизов ' + releases.length + ', собираем треки');
+      return libQ.all(releases.map(function (r) {
+        return self._getReleaseTracks(r.id)
+          .then(function (res) { return res.trackIds || []; })
+          .fail(function (e) {
+            self.logger.warn('ZVUK: релиз ' + r.id + ' артиста ' + artistId + ' не прочитан: ' + e);
+            return [];
+          });
+      }));
+    })
+    .then(function (groups) {
+      var ids = [];
+      var seen = {};
+      groups.forEach(function (list) {
+        (list || []).forEach(function (id) {
+          var key = String(id);
+          if (!seen[key]) {
+            seen[key] = true;
+            ids.push(key);
+          }
+        });
+      });
+      if (!ids.length) { throw new Error('Звук: в релизах артиста нет треков'); }
+      self.logger.info('ZVUK: исполнитель ' + artistId + ' — уникальных треков ' + ids.length);
+      return self._getTracksMeta(ids);
+    });
+};
+
 // ---------- Альбомы и подкасты (v0.0.22), книги (v0.0.24) ----------
 
 // Релизы из коллекции («Альбомы»); полный запрос с обложками и фолбэк без них
@@ -1253,6 +1297,14 @@ Zvuk.prototype.explodeUri = function (uri) {
       .fail(function (e) { defer.reject(e); });
   } else if (uri.indexOf('zvuk/synth/') === 0) {
     self._getSynthTracks(uri.replace('zvuk/synth/', ''))
+      .then(function (items) {
+        items.forEach(function (i) { self._rememberMeta(i); });
+        defer.resolve(items);
+      })
+      .fail(function (e) { defer.reject(e); });
+  } else if (uri.indexOf('zvuk/artist/') === 0) {
+    // v0.1.2: Play на папке исполнителя — все треки всех его релизов
+    self._getArtistTracks(uri.replace('zvuk/artist/', ''))
       .then(function (items) {
         items.forEach(function (i) { self._rememberMeta(i); });
         defer.resolve(items);
