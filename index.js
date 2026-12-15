@@ -549,12 +549,18 @@ Zvuk.prototype.saveOptions = function (data) {
 
 // ---------- API Звука ----------
 
+function zvukAuthError(msg) {
+  var e = new Error(msg);
+  e.code = 'ZVUK_AUTH';
+  return e;
+}
+
 Zvuk.prototype._gql = function (query, op, variables) {
   var self = this;
   var defer = libQ.defer();
 
   if (!self.token) {
-    defer.reject(new Error('Токен не задан — введите его в настройках плагина Звук'));
+    defer.reject(zvukAuthError('Токен не задан — введите его в настройках плагина Звук'));
     return defer.promise;
   }
 
@@ -577,8 +583,12 @@ Zvuk.prototype._gql = function (query, op, variables) {
     res.on('data', function (c) { chunks.push(c); });
     res.on('end', function () {
       var text = Buffer.concat(chunks).toString('utf8');
-      if (res.statusCode === 401 || res.statusCode === 403) {
-        defer.reject(new Error('Звук не принял токен — скопируйте свежий со страницы zvuk.com/api/tiny/profile'));
+      if (res.statusCode === 401) {
+        defer.reject(zvukAuthError('Звук не принял токен — скопируйте свежий со страницы zvuk.com/api/tiny/profile'));
+        return;
+      }
+      if (res.statusCode === 403) {
+        defer.reject(new Error('Звук: доступ запрещён (HTTP 403)'));
         return;
       }
       var data;
@@ -622,8 +632,12 @@ Zvuk.prototype._rest = function (url) {
     res.on('data', function (c) { chunks.push(c); });
     res.on('end', function () {
       var text = Buffer.concat(chunks).toString('utf8');
-      if (res.statusCode === 401 || res.statusCode === 403) {
-        defer.reject(new Error('Звук не принял токен (HTTP ' + res.statusCode + ')'));
+      if (res.statusCode === 401) {
+        defer.reject(zvukAuthError('Звук не принял токен (HTTP 401)'));
+        return;
+      }
+      if (res.statusCode === 403) {
+        defer.reject(new Error('Звук: доступ запрещён (HTTP 403)'));
         return;
       }
       if (res.statusCode !== 200) {
@@ -715,6 +729,10 @@ Zvuk.prototype._streamRequest = function (trackId, quality) {
         defer.resolve(url);
       })
       .fail(function (e) {
+        if (e && e.code === 'ZVUK_AUTH') {
+          defer.reject(e);
+          return;
+        }
         self.logger.info('ZVUK: stream host failed (' + urls[idx].split('/api/')[0] + '): ' + e.message);
         tryNext(idx + 1);
       });
@@ -742,8 +760,9 @@ Zvuk.prototype.getStreamUrl = function (trackId) {
       })
       .fail(function (e) {
         var msg = String(e && e.message ? e.message : e);
-        // Токен не принят — деградировать бессмысленно, отдаём ошибку
-        if (msg.indexOf('не принял токен') !== -1) { throw e; }
+        // Токен не принят/не задан — деградировать бессмысленно, отдаём ошибку.
+        // 403 может означать недоступное качество, поэтому его не считаем auth.
+        if ((e && e.code === 'ZVUK_AUTH') || msg.indexOf('не принял токен') !== -1) { throw e; }
         if (idx + 1 < chain.length) {
           self.logger.info('ZVUK: stream via ' + q + ' failed: ' + msg + ' — trying ' + chain[idx + 1]);
           return attempt(idx + 1);
