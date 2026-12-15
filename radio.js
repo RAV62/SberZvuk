@@ -134,9 +134,9 @@ Radio.prototype.loadCatalogNative = function () {
     return self._fetchCatalog().then(function (all) {
       if (all && all.length) {
         self.catalog = all;
-        try { var tmpP = self.cachePath + '.tmp'; fs.writeFileSync(tmpP, JSON.stringify(all, null, 2)); fs.renameSync(tmpP, self.cachePath); } catch (e) {} // v0.0.59: атомарная запись — обрыв питания не оставит битого каталога
+        try { var tmpP = self.cachePath + '.tmp'; fs.writeFileSync(tmpP, JSON.stringify(all, null, 2)); fs.renameSync(tmpP, self.cachePath); } catch (e) { self.logger.info('ZVUK-RADIO: кэш каталога не записан: ' + e); } // v0.0.59: атомарная запись — обрыв питания не оставит битого каталога
         // v0.0.60: seed-страховка самообновляется — всегда свежая копия каталога
-        try { fs.writeFileSync(self.seedPath, JSON.stringify(all, null, 2)); } catch (e) {}
+        try { fs.writeFileSync(self.seedPath, JSON.stringify(all, null, 2)); } catch (e) { self.logger.info('ZVUK-RADIO: seed каталога не записан: ' + e); }
         var withImg = all.filter(function (s) { return s && s.logo; }).length; // v0.0.59/60: счётчик по полю logo из новой выкачки
         self.logger.info('ZVUK-RADIO: каталог получен из сети, станций: ' + all.length + ', с логотипами: ' + withImg);
         self._ensureLogoBg();
@@ -154,7 +154,7 @@ Radio.prototype.loadCatalogNative = function () {
 
   if (cached) {
     // seed/кеш есть: обновляем фон в стороне, сразу отдаём закешированное
-    fetchAll().catch(function () {});
+    fetchAll().catch (function () { /* best-effort */ });
     self._ensureLogoBg();
     return Promise.resolve(cached);
   }
@@ -208,7 +208,6 @@ Radio.prototype._fetchCatalogLegacy = function () {
   function fields(withImage) {
     return withImage ? 'id name source image { src }' : 'id name source';
   }
-  function hasImage() { return self._radioHasImage !== false; }
 
   function page(withImage) {
     var q = '{ radioStations(first: 50' + (after ? ', after: "' + after + '"' : '') + ') { ' + fields(withImage) + ' } }';
@@ -223,12 +222,12 @@ Radio.prototype._fetchCatalogLegacy = function () {
   }
 
   return page(true)
-    .then(function () { self._radioHasImage = true; return all; })
+    .then(function () { return all; })
     .catch(function (e) {
       if (all.length) { return all; }
       self.logger.info('ZVUK-RADIO: запрос с обложками отклонён (' + e.message + '), повтор без них');
       all = []; after = null;
-      return page(false).then(function () { self._radioHasImage = false; return all; });
+      return page(false).then(function () { return all; });
     });
 };
 
@@ -249,7 +248,7 @@ Radio.prototype._localLogoUrl = function (name, filePath) {
   try {
     var st = fs.statSync(filePath);
     suffix = '&v=' + Math.floor(st.mtimeMs) + '-' + st.size;
-  } catch (e) {}
+  } catch (e) { /* best-effort */ }
   return '/albumart?sourceicon=music_service/zvuk/icons/' + name + suffix;
 };
 
@@ -275,22 +274,22 @@ Radio.prototype._ensureLogoBg = function () {
   // пересобираются автоматически, без ручной чистки папки icons
   var stamp = path.join(self.iconsDir, '.bgver');
   var stampVer = '';
-  try { stampVer = fs.readFileSync(stamp, 'utf8').trim(); } catch (e) {}
+  try { stampVer = fs.readFileSync(stamp, 'utf8').trim(); } catch (e) { /* best-effort */ }
   if (stampVer !== '0.0.87') {
     var stale = 0;
     try {
       var files = fs.readdirSync(self.iconsDir);
       for (var k = 0; k < files.length; k++) {
         if (/^radio_\d+_[0-9a-f]+\.png$/.test(files[k])) { // только готовые лого станций (radio_<id>_<hash>); иконки папок и tmp-файлы чужих процессов не трогаем
-          try { fs.unlinkSync(path.join(self.iconsDir, files[k])); stale++; } catch (e2) {}
+          try { fs.unlinkSync(path.join(self.iconsDir, files[k])); stale++; } catch (e2) { /* best-effort */ }
         }
       }
-    } catch (e) {}
+    } catch (e) { /* best-effort */ }
     for (var j = 0; j < self.catalog.length; j++) {
       var s0 = self.catalog[j];
       if (s0) { s0.logoBgDone = false; s0.logoBgKey = null; if (s0.logoCdn) { s0.logo = s0.logoCdn; } }
     }
-    try { fs.writeFileSync(stamp, '0.0.87'); } catch (e) {}
+    try { fs.writeFileSync(stamp, '0.0.87'); } catch (e) { /* best-effort */ }
     if (stale) { self.logger.info('ZVUK-RADIO: устаревших лого удалено: ' + stale + ' — пересборка с подложкой 0.0.87'); }
   }
   var added = 0;
@@ -406,14 +405,14 @@ Radio.prototype._logoProcess = function (st) {
       var errTail = '';
       ff.stderr.on('data', function (c) { errTail = (errTail + c.toString()).slice(-300); });
       ff.on('error', function (e) {
-        try { fs.unlinkSync(tmpIn); } catch (e2) {}
-        try { fs.unlinkSync(tmpOut); } catch (e2) {}
+        try { fs.unlinkSync(tmpIn); } catch (e2) { /* best-effort */ }
+        try { fs.unlinkSync(tmpOut); } catch (e2) { /* best-effort */ }
         reject(new Error('ffmpeg не запустился: ' + e.message));
       });
       ff.on('close', function (code) {
-        try { fs.unlinkSync(tmpIn); } catch (e2) {}
+        try { fs.unlinkSync(tmpIn); } catch (e2) { /* best-effort */ }
         if (code !== 0) {
-          try { fs.unlinkSync(tmpOut); } catch (e2) {}
+          try { fs.unlinkSync(tmpOut); } catch (e2) { /* best-effort */ }
           reject(new Error('ffmpeg код ' + code + (errTail ? ': ' + errTail.trim() : '')));
           return;
         }
@@ -502,8 +501,8 @@ Radio.prototype.startBridge = function (srcUrl) {
       var guard = setTimeout(function () {
         if (done) { return; }
         done = true;
-        try { server.close(); } catch (e) {}
-        try { child.kill('SIGKILL'); } catch (e) {}
+        try { server.close(); } catch (e) { /* best-effort */ }
+        try { child.kill('SIGKILL'); } catch (e) { /* best-effort */ }
         reject(new Error('радио: ffmpeg не отдал звук за 10 с' + (stderrTail ? ': ' + stderrTail : '')));
       }, 10000);
 
@@ -519,8 +518,8 @@ Radio.prototype.startBridge = function (srcUrl) {
         if (done) { return; }
         done = true;
         clearTimeout(guard);
-        try { server.close(); } catch (e) {}
-        try { child.kill('SIGKILL'); } catch (e) {}
+        try { server.close(); } catch (e) { /* best-effort */ }
+        try { child.kill('SIGKILL'); } catch (e) { /* best-effort */ }
         reject(err);
       };
 
@@ -547,7 +546,7 @@ Radio.prototype.startBridge = function (srcUrl) {
 
       child.stdout.on('data', function (chunk) {
         if (clients.length) {
-          for (var i = 0; i < clients.length; i++) { try { clients[i].write(chunk); } catch (e) {} }
+          for (var i = 0; i < clients.length; i++) { try { clients[i].write(chunk); } catch (e) { /* best-effort */ } }
         } else if (pendingBytes < 4 * 1024 * 1024) {
           pending.push(chunk);
           pendingBytes += chunk.length;
@@ -559,8 +558,8 @@ Radio.prototype.startBridge = function (srcUrl) {
       });
       child.on('error', function (e) { fail(new Error('радио: ffmpeg: ' + e.message)); });
       child.on('exit', function (code) {
-        clients.forEach(function (res) { try { res.end(); } catch (e) {} });
-        try { if (server) { server.close(); } } catch (e) {}
+        clients.forEach(function (res) { try { res.end(); } catch (e) { /* best-effort */ } });
+        try { if (server) { server.close(); } } catch (e) { /* best-effort */ }
         if (!done) { fail(new Error('радио: ffmpeg завершился (код ' + code + ')' + (stderrTail ? ': ' + stderrTail : ''))); }
         else { self.logger.info('ZVUK-RADIO: мост на порту ' + port + ' завершился'); }
       });
@@ -616,16 +615,16 @@ Radio.prototype.startCleanBridge = function (srcUrl) {
         idleTimer = setTimeout(function () {
           if (clients.length) { return; }
           self.logger.info('ZVUK-BOOK: мост простаивает 90 с — гашу');
-          try { server.close(); } catch (e) {}
-          try { child.kill('SIGKILL'); } catch (e) {}
+          try { server.close(); } catch (e) { /* best-effort */ }
+          try { child.kill('SIGKILL'); } catch (e) { /* best-effort */ }
           if (self.bookBridge && self.bookBridge.child === child) { self.bookBridge = null; }
         }, 90000);
       };
       var guard = setTimeout(function () {
         if (done) { return; }
         done = true;
-        try { server.close(); } catch (e) {}
-        try { child.kill('SIGKILL'); } catch (e) {}
+        try { server.close(); } catch (e) { /* best-effort */ }
+        try { child.kill('SIGKILL'); } catch (e) { /* best-effort */ }
         reject(new Error('книга: ffmpeg не отдал звук за 15 с' + (stderrTail ? ': ' + stderrTail : '')));
       }, 15000);
 
@@ -645,8 +644,8 @@ Radio.prototype.startCleanBridge = function (srcUrl) {
         if (done) { return; }
         done = true;
         clearTimeout(guard);
-        try { server.close(); } catch (e) {}
-        try { child.kill('SIGKILL'); } catch (e) {}
+        try { server.close(); } catch (e) { /* best-effort */ }
+        try { child.kill('SIGKILL'); } catch (e) { /* best-effort */ }
         reject(err);
       };
 
@@ -675,7 +674,7 @@ Radio.prototype.startCleanBridge = function (srcUrl) {
 
       child.stdout.on('data', function (chunk) {
         if (clients.length) {
-          for (var i = 0; i < clients.length; i++) { try { clients[i].write(chunk); } catch (e) {} }
+          for (var i = 0; i < clients.length; i++) { try { clients[i].write(chunk); } catch (e) { /* best-effort */ } }
         } else if (pendingBytes < 16 * 1024 * 1024) {
           pending.push(chunk);
           pendingBytes += chunk.length;
@@ -689,8 +688,8 @@ Radio.prototype.startCleanBridge = function (srcUrl) {
       child.on('exit', function (code) {
         if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
         if (self.bookBridge && self.bookBridge.child === child) { self.bookBridge = null; }
-        clients.forEach(function (res) { try { res.end(); } catch (e) {} });
-        try { if (server) { server.close(); } } catch (e) {}
+        clients.forEach(function (res) { try { res.end(); } catch (e) { /* best-effort */ } });
+        try { if (server) { server.close(); } } catch (e) { /* best-effort */ }
         if (!done) { fail(new Error('книга: ffmpeg завершился (код ' + code + ')' + (stderrTail ? ': ' + stderrTail : ''))); }
         else { self.logger.info('ZVUK-BOOK: мост на порту ' + port + ' завершился'); }
       });
@@ -731,8 +730,8 @@ Radio.prototype.stopAllBridges = function () {
   var ids = Object.keys(self.bridges);
   ids.forEach(function (k) {
     var b = self.bridges[k];
-    try { if (b.server) { b.server.close(); } } catch (e) {}
-    try { b.child.kill('SIGKILL'); } catch (e) {}
+    try { if (b.server) { b.server.close(); } } catch (e) { /* best-effort */ }
+    try { b.child.kill('SIGKILL'); } catch (e) { /* best-effort */ }
     delete self.bridges[k];
   });
   return ids.length;
@@ -814,7 +813,7 @@ Radio.prototype.startBookProxy = function (srcUrl) {
         }, 90000);
       };
       var server = http.createServer(function (req, res) {
-        if (closed) { try { res.end(); } catch (e) {} return; }
+        if (closed) { try { res.end(); } catch (e) { /* best-effort */ } return; }
         var rng = req.headers['range'];
         var m = rng ? /bytes=(\d+)-(\d*)/.exec(rng) : null;
         var start = m ? parseInt(m[1], 10) : 0;
@@ -854,13 +853,13 @@ Radio.prototype.startBookProxy = function (srcUrl) {
             hdrs['Content-Length'] = effTotal;
             res.writeHead(200, hdrs);
           }
-          cr.on('data', function (c) { try { res.write(c); } catch (e) {} });
-          cr.on('end', function () { try { res.end(); } catch (e) {} releaseClient(); });
-          cr.on('error', function () { try { res.end(); } catch (e) {} releaseClient(); });
+          cr.on('data', function (c) { try { res.write(c); } catch (e) { /* best-effort */ } });
+          cr.on('end', function () { try { res.end(); } catch (e) { /* best-effort */ } releaseClient(); });
+          cr.on('error', function () { try { res.end(); } catch (e) { /* best-effort */ } releaseClient(); });
           currentUp = creq;
         });
         creq.on('error', function () {
-          try { res.end(); } catch (e) {} releaseClient();
+          try { res.end(); } catch (e) { /* best-effort */ } releaseClient();
         });
         res.on('close', function () { releaseClient(); });
       });
@@ -869,7 +868,7 @@ Radio.prototype.startBookProxy = function (srcUrl) {
       });
       self.bookBridge = {
         server: server, port: port, mime: mime,
-        abort: function () { try { if (currentUp) { currentUp.abort(); } } catch (e) {} }
+        abort: function () { try { if (currentUp) { currentUp.abort(); } } catch (e) { /* best-effort */ } }
       }; // v0.0.56: под общим надзором stopBookBridge
       server.listen(port, '127.0.0.1', function () {
         closed = false;
@@ -888,9 +887,9 @@ Radio.prototype.stopBookBridge = function () {
   var b = self.bookBridge;
   if (!b) { return; }
   self.bookBridge = null;
-  try { if (b.server) { b.server.close(); } } catch (e) {}
-  try { if (b.child) { b.child.kill('SIGKILL'); } } catch (e) {}
-  try { if (b.abort) { b.abort(); } } catch (e) {} // v0.0.56: прокси — рвём upstream
+  try { if (b.server) { b.server.close(); } } catch (e) { /* best-effort */ }
+  try { if (b.child) { b.child.kill('SIGKILL'); } } catch (e) { /* best-effort */ }
+  try { if (b.abort) { b.abort(); } } catch (e) { /* best-effort */ } // v0.0.56: прокси — рвём upstream
   self.logger.info('ZVUK-BOOK: прежний мост остановлен');
 };
 

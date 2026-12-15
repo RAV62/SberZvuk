@@ -116,7 +116,7 @@ function buildOne(idx, st, WAVE_GENRES) {
   const params = JSON.stringify({ v: 4, l: st && st.langvocal, m: st && st.mood, e: st && st.energy, t: label });
   try {
     if (fs.existsSync(out) && fs.existsSync(hashFile) && fs.readFileSync(hashFile, 'utf8') === params) return;
-  } catch (e) { }
+  } catch (e) { /* best-effort */ }
 
   const hasFont = fs.existsSync(FONT_PATH);
   // v0.0.95: каждая строка — свой drawtext со своим центрированием
@@ -149,12 +149,12 @@ function buildOne(idx, st, WAVE_GENRES) {
     // при следующем запуске генерация должна повториться. Старый .json
     // тоже убираем, иначе он может скрыть неудачную попытку.
     if (fullOk && fs.existsSync(out)) {
-      try { fs.writeFileSync(hashFile, params); } catch (e) { }
+      try { fs.writeFileSync(hashFile, params); } catch (e) { /* best-effort */ }
     } else {
-      try { if (fs.existsSync(hashFile)) { fs.unlinkSync(hashFile); } } catch (e) { }
+      try { if (fs.existsSync(hashFile)) { fs.unlinkSync(hashFile); } } catch (e) { /* best-effort */ }
     }
   } finally {
-    tfs.forEach(function (tf) { try { if (fs.existsSync(tf)) fs.unlinkSync(tf); } catch (e) { } });
+    tfs.forEach(function (tf) { try { if (fs.existsSync(tf)) fs.unlinkSync(tf); } catch (e) { /* best-effort */ } });
   }
 }
 
@@ -171,7 +171,7 @@ function buildAll(data, WAVE_GENRES) {
         fs.unlinkSync(path.join(ICONS_DIR, f));
       }
     });
-  } catch (e) { }
+  } catch (e) { /* best-effort */ }
 }
 
 module.exports = { buildAll: buildAll, labelFor: labelFor };
