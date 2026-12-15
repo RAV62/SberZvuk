@@ -11,7 +11,6 @@ var path = require('path');
 var https = require('https');
 var http = require('http');
 var libQ = require('kew');
-var ApiGate = require('./api_gate.js'); // v0.1.9: общий шлюз запросов к API Звука
 
 // v0.0.28: мост нативный Promise → kew. index.js вешает на промисы радио kew-методы
 // (.then/.fail), которых у нативного Promise нет — публичные методы отдают kew-промисы.
@@ -21,15 +20,9 @@ function toKew(p) {
   return d.promise;
 }
 
-function isApiStopError(e) {
-  return !!(e && (e.code === 'ZVUK_AUTH' || e.code === 'ZVUK_TRANSIENT' ||
-    String(e.message || '').indexOf('не принял токен') !== -1));
-}
-
 function Radio(logger, plugin) {
   this.logger = logger || console;
   this.plugin = plugin;
-  this.apiGate = (plugin && plugin.apiGate) || new ApiGate(this.logger);
   this.cachePath = '/data/plugins/music_service/zvuk/radio_catalog.json';
   this.seedPath = path.join(__dirname, 'radio_catalog_seed.json');
   this.catalog = null;
@@ -40,7 +33,7 @@ function Radio(logger, plugin) {
   // v0.0.64: конвейер белой подложки — локальные лого в icons/
   this.iconsDir = path.join(__dirname, 'icons');
   this.logoQueue = [];
-  this.logoActive = 0; // v0.1.9: параллельный конвейер — до 2 одновременно
+  this.logoActive = 0; // v0.0.69: параллельный конвейер — до 4 одновременно
   this.logoDirty = false;
   // v0.0.39: отпечаток версии — мгновенно видно, какая сборка на устройстве
   this.logger.info('ZVUK-RADIO: модуль v' + require('./package.json').version + ' (каталог fm + digital, белая подложка логотипов; параллельная очередь лого)')
@@ -50,15 +43,16 @@ function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
 /* ---------- GraphQL с защитой от антибот-заглушек ---------- */
 
-Radio.prototype.gql = function (query) {
+Radio.prototype.gql = function (query, tries) {
   var self = this;
-  var body = JSON.stringify({ query: query, operationName: null, variables: {} }); // v0.0.59: полный формат — как книжный gql
-  function once() {
+  tries = tries || 4;
+  function attempt(n) {
     return new Promise(function (resolve, reject) {
+      var body = JSON.stringify({ query: query, operationName: null, variables: {} }); // v0.0.59: полный формат — как книжный gql
       var req = https.request({
         hostname: 'zvuk.com', path: '/api/v1/graphql', method: 'POST',
         headers: {
-          'X-Auth-Token': (self.plugin && self.plugin.token) || '',
+          'X-Auth-Token': self.plugin.token || '',
           'Content-Type': 'application/json',
           'Accept': 'application/json, text/plain, */*',
           'Referer': 'https://zvuk.com/', 'Origin': 'https://zvuk.com',
@@ -69,26 +63,33 @@ Radio.prototype.gql = function (query) {
         var chunks = [];
         res.on('data', function (c) { chunks.push(c); });
         res.on('end', function () {
-          resolve({ statusCode: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') });
+          var text = Buffer.concat(chunks).toString('utf8');
+          if (res.statusCode === 401 || res.statusCode === 403) { reject(new Error('Звук не принял токен (HTTP ' + res.statusCode + ')')); return; } // v0.0.59
+          try {
+            var j = JSON.parse(text);
+            if (j.errors) { reject(new Error(String(JSON.stringify(j.errors)).slice(0, 160))); return; }
+            resolve(j.data || {});
+          } catch (e) {
+            // не-JSON — антибот-заглушка: ждем и повторяем
+            reject(new Error('not-json'));
+          }
         });
       });
-      req.on('error', reject);
+      req.on('error', function (e) { reject(e); });
       req.setTimeout(15000, function () { req.destroy(); reject(new Error('timeout')); });
       req.write(body);
       req.end();
     });
   }
-  return self.apiGate.run(once, 'radio graphql').then(function (res) {
-    if (res.statusCode === 401 || res.statusCode === 403) {
-      var authErr = new Error('Звук не принял токен (HTTP ' + res.statusCode + ')');
-      authErr.code = 'ZVUK_AUTH';
-      throw authErr;
-    }
-    var j;
-    try { j = JSON.parse(res.body || '{}'); } catch (e) { throw new Error('not-json'); }
-    if (j.errors) { throw new Error(String(JSON.stringify(j.errors)).slice(0, 160)); }
-    return j.data || {};
-  });
+  function loop(n) {
+    return attempt(n).catch(function (e) {
+      if (n < tries) {
+        return sleep(8000).then(function () { return loop(n + 1); });
+      }
+      throw e;
+    });
+  }
+  return loop(1);
 };
 
 /* ---------- Каталог: память -> кеш на диске -> seed -> выкачка ---------- */
@@ -194,7 +195,6 @@ Radio.prototype._fetchCatalog = function () {
     if (!all.length) { throw new Error('радио: каталог пуст'); }
     return all;
   }).catch(function (e) {
-    if (isApiStopError(e)) { throw e; }
     // страховка: если схема сменилась — откат к старой пагинации, радио не умирает
     self.logger.info('ZVUK-RADIO: выкачка v0.0.60 не удалась (' + e.message + '), откат к старой пагинации');
     return self._fetchCatalogLegacy();
@@ -225,7 +225,6 @@ Radio.prototype._fetchCatalogLegacy = function () {
   return page(true)
     .then(function () { self._radioHasImage = true; return all; })
     .catch(function (e) {
-      if (isApiStopError(e)) { throw e; }
       if (all.length) { return all; }
       self.logger.info('ZVUK-RADIO: запрос с обложками отклонён (' + e.message + '), повтор без них');
       all = []; after = null;
@@ -319,7 +318,7 @@ Radio.prototype._ensureLogoBg = function () {
 
 Radio.prototype._logoPump = function () {
   var self = this;
-  var CONCURRENCY = 2; // v0.1.9: меньше параллельных загрузок — меньше риск антибота
+  var CONCURRENCY = 4; // v0.0.69: до 4 подложек выкачиваются одновременно
   while ((self.logoActive || 0) < CONCURRENCY) {
     var st = self.logoQueue.shift();
     if (!st) { break; }
