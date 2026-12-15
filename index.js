@@ -3144,6 +3144,15 @@ Zvuk.prototype.search = function (query) {
 
 Zvuk.prototype.onLibraryChanged = function () {};
 
+Zvuk.prototype._iconUrl = function (name) {
+  var url = '/albumart?sourceicon=music_service/zvuk/icons/' + name;
+  try {
+    var stat = fs.statSync(path.join(__dirname, 'icons', name));
+    url += '&v=' + Math.floor(stat.mtimeMs) + '-' + stat.size;
+  } catch (e) {}
+  return url;
+};
+
 Zvuk.prototype.getBrowseSources = function () {
   return [{
     name: 'Звук',
@@ -3188,7 +3197,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
                 service: 'zvuk',
                 type: 'item-no-action',
                 title: 'Подборки Zvuk',
-                albumart: '/albumart?sourceicon=music_service/zvuk/icons/editorial.png',
+                albumart: self._iconUrl('editorial.png'),
                 uri: 'zvuk/editorial'
               },
               {
