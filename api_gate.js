@@ -1,23 +1,24 @@
 'use strict';
 
-// v0.1.9: последовательный шлюз для запросов к API Звука.
-// Не даёт параллельным запросам устраивать всплеск, а при антиботе
-// выдерживает паузу и повторяет только временные ошибки.
+// v0.1.10: последовательный шлюз для запросов к API Звука.
+// При антиботе делает полную паузу без запросов, отменяет очередь и
+// повторяет только исходный запрос один раз. Это не даёт постоянными
+// повторами поддерживать блокировку IP.
 
 function ApiGate(logger, options) {
   options = options || {};
   this.logger = logger || console;
   this.minGapMs = options.minGapMs !== undefined ? options.minGapMs : 350;
   this.minDelayMs = options.minDelayMs !== undefined ? options.minDelayMs : 1000;
-  this.delays = options.delays || [10000, 30000, 60000, 120000];
-  this.jitter = options.jitter !== undefined ? options.jitter : 0.2;
+  this.quietMs = options.quietMs !== undefined ? options.quietMs : 60000;
+  this.jitter = options.jitter !== undefined ? options.jitter : 0.15;
   this.maxRetryAfterMs = options.maxRetryAfterMs || 300000;
   this.onRetry = options.onRetry || null;
   this.queue = [];
   this.busy = false;
   this.timer = null;
   this.nextStartAt = 0;
-  this.cooldownUntil = 0;
+  this.quietUntil = 0;
 }
 
 ApiGate.prototype._header = function (res, name) {
@@ -37,14 +38,14 @@ ApiGate.prototype._bodyText = function (res) {
 };
 
 ApiGate.prototype._looksHtml = function (res) {
+  var text = this._bodyText(res).replace(/^\uFEFF/, '').replace(/^\s+/, '');
+  if (text) { return text.charAt(0) === '<'; }
   var ct = String(this._header(res, 'content-type') || '').toLowerCase();
-  if (ct.indexOf('text/html') >= 0) { return true; }
-  var text = this._bodyText(res).replace(/^\s+/, '');
-  return /^<!doctype\s+html|^<html|^<head|^<body/i.test(text);
+  return ct.indexOf('text/html') >= 0;
 };
 
 ApiGate.prototype._looksNonJson = function (res) {
-  var text = this._bodyText(res).replace(/^\s+/, '');
+  var text = this._bodyText(res).replace(/^\uFEFF/, '').replace(/^\s+/, '');
   if (!text) { return false; }
   if (this._looksHtml(res)) { return true; }
   var c = text.charAt(0);
@@ -78,12 +79,10 @@ ApiGate.prototype._retryAfterMs = function (res) {
   return Math.max(0, Math.min(this.maxRetryAfterMs, ms));
 };
 
-ApiGate.prototype._delayFor = function (res, failures) {
-  var base = null;
-  if (res) { base = this._retryAfterMs(res); }
-  if (base === null) {
-    base = this.delays[Math.min(failures, this.delays.length - 1)] || 30000;
-  }
+ApiGate.prototype._quietDelay = function (res) {
+  var base = this.quietMs;
+  var ra = res ? this._retryAfterMs(res) : null;
+  if (ra !== null) { base = Math.max(base, ra); }
   if (this.jitter > 0) {
     base = base * (1 + (Math.random() * 2 - 1) * this.jitter);
   }
@@ -106,15 +105,35 @@ ApiGate.prototype._transientError = function (res, label, cause) {
   return e;
 };
 
-ApiGate.prototype._noteRetry = function (res, err, delay, attempt, label) {
+ApiGate.prototype._abortError = function () {
+  var e = new Error('Звук временно ограничил запросы — повторите позже');
+  e.code = 'ZVUK_TRANSIENT';
+  e.aborted = true;
+  return e;
+};
+
+ApiGate.prototype._abortQueue = function () {
+  var self = this;
+  var jobs = self.queue.splice(0);
+  jobs.forEach(function (job) {
+    try { job.reject(self._abortError()); } catch (e) {}
+  });
+  if (jobs.length) {
+    self.logger.info('ZVUK: антибот — отменено ожидающих запросов: ' + jobs.length);
+  }
+  return jobs.length;
+};
+
+ApiGate.prototype._noteQuiet = function (res, err, delay, label, aborted) {
   var sec = Math.max(1, Math.round(delay / 1000));
   var reason = res && res.statusCode
     ? ('HTTP ' + res.statusCode)
     : (err && err.message ? err.message : 'сеть');
   this.logger.warn('ZVUK: временная ошибка API (' + reason + ') в ' + label +
-    ' — повтор через ' + sec + ' с, попытка ' + attempt + '/' + (this.delays.length + 1));
+    ' — пауза ' + sec + ' с, затем одна повторная попытка' +
+    (aborted ? ', отменено ожидающих: ' + aborted : ''));
   if (this.onRetry) {
-    try { this.onRetry({ label: label, status: res && res.statusCode, error: err, delay: delay, attempt: attempt }); } catch (e) {}
+    try { this.onRetry({ label: label, status: res && res.statusCode, error: err, delay: delay, attempt: 1 }); } catch (e) {}
   }
 };
 
@@ -122,9 +141,14 @@ ApiGate.prototype._sleep = function (ms) {
   return new Promise(function (resolve) { setTimeout(resolve, ms); });
 };
 
-ApiGate.prototype._enqueue = function (fn) {
+// allowDuringQuiet используется только для одиночной повторной попытки.
+ApiGate.prototype._enqueue = function (fn, allowDuringQuiet) {
   var self = this;
   return new Promise(function (resolve, reject) {
+    if (!allowDuringQuiet && Date.now() < self.quietUntil) {
+      reject(self._abortError());
+      return;
+    }
     self.queue.push({ fn: fn, resolve: resolve, reject: reject });
     self._pump();
   });
@@ -134,7 +158,7 @@ ApiGate.prototype._pump = function () {
   var self = this;
   if (self.busy || !self.queue.length) { return; }
   var now = Date.now();
-  var readyAt = Math.max(self.cooldownUntil, self.nextStartAt);
+  var readyAt = Math.max(self.quietUntil, self.nextStartAt);
   if (now < readyAt) {
     if (!self.timer) {
       self.timer = setTimeout(function () {
@@ -154,41 +178,36 @@ ApiGate.prototype._pump = function () {
   });
 };
 
+ApiGate.prototype._enterQuiet = function (res, err, label) {
+  var delay = this._quietDelay(res);
+  this.quietUntil = Math.max(this.quietUntil, Date.now() + delay);
+  var aborted = this._abortQueue();
+  this._noteQuiet(res, err, delay, label, aborted);
+  return delay;
+};
+
 // once() должна вернуть Promise<{statusCode, headers, body}>.
-// Успешный HTTP-ответ (включая 401/403/404) возвращается как есть;
-// временные ответы и сетевые ошибки повторяются, после лимита — ZVUK_TRANSIENT.
+// Успешный HTTP-ответ (включая 401/403/404) возвращается как есть.
+// Временная ошибка: тишина quietMs, отмена очереди и одна повторная попытка.
 ApiGate.prototype.run = function (once, label) {
   var self = this;
   label = label || 'request';
-  var failures = 0;
 
-  function attempt() {
-    return self._enqueue(once).then(function (res) {
+  function attempt(isProbe) {
+    return self._enqueue(once, isProbe).then(function (res) {
       if (!self.isTransientResponse(res)) { return res; }
-      if (failures >= self.delays.length) {
-        self.cooldownUntil = Math.max(self.cooldownUntil, Date.now() + 30000);
-        throw self._transientError(res, label);
-      }
-      var delay = self._delayFor(res, failures);
-      failures++;
-      self._noteRetry(res, null, delay, failures, label);
-      self.cooldownUntil = Math.max(self.cooldownUntil, Date.now() + delay);
-      return self._sleep(delay).then(attempt);
+      var delay = self._enterQuiet(res, null, label);
+      if (isProbe) { throw self._transientError(res, label); }
+      return self._sleep(delay).then(function () { return attempt(true); });
     }, function (err) {
-      if (!self._isTransientError(err)) { throw err; }
-      if (failures >= self.delays.length) {
-        self.cooldownUntil = Math.max(self.cooldownUntil, Date.now() + 30000);
-        throw self._transientError(null, label, err);
-      }
-      var delay = self._delayFor(null, failures);
-      failures++;
-      self._noteRetry(null, err, delay, failures, label);
-      self.cooldownUntil = Math.max(self.cooldownUntil, Date.now() + delay);
-      return self._sleep(delay).then(attempt);
+      if (!self._isTransientError(err) || (err && err.aborted)) { throw err; }
+      var delay2 = self._enterQuiet(null, err, label);
+      if (isProbe) { throw self._transientError(null, label, err); }
+      return self._sleep(delay2).then(function () { return attempt(true); });
     });
   }
 
-  return attempt();
+  return attempt(false);
 };
 
 module.exports = ApiGate;
