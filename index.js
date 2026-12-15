@@ -93,6 +93,8 @@ function Zvuk(context) {
   // Кэш метаданных по id трека — для getState и ссылка → трек
   self._metaCache = {};
   self._streamToTrack = {};
+  // v0.1.12: фактически выбранное качество потока по id трека
+  self._streamQuality = {};
   // v0.0.32: ретаги и догляд тегов MPD
   self._retagInfo = null;
   self._retagTimers = [];
@@ -753,8 +755,11 @@ Zvuk.prototype.getStreamUrl = function (trackId) {
     var q = chain[idx];
     return self._streamRequest(trackId, q)
       .then(function (url) {
+        self._streamQuality[String(trackId)] = q;
         if (q !== requested) {
           self.logger.info('ZVUK: quality ' + requested + ' unavailable, playing ' + q);
+        } else {
+          self.logger.info('ZVUK: quality ' + q + ' for track ' + trackId);
         }
         return url;
       })
@@ -2055,6 +2060,23 @@ Zvuk.prototype._cleanupBookMarks = function () {
 // 3) догляд тегов раз в 2 с: сверяет currentsong с кэшем и вшивает обратно,
 //    трек опознаётся по потоковой ссылке (не зависит от пути запуска).
 
+// v0.1.12: сообщаем Volumio качество исходного потока (не формат вывода DAC)
+Zvuk.prototype._applyStreamQuality = function (state, tid) {
+  var self = this;
+  var q = (tid && self._streamQuality) ? self._streamQuality[String(tid)] : null;
+  if (!q) { return; }
+  if (q === 'flac') {
+    state.trackType = 'flac';
+    state.bitrate = '';
+  } else if (q === 'high') {
+    state.trackType = 'mp3';
+    state.bitrate = '320 kbps';
+  } else if (q === 'mid') {
+    state.trackType = 'mp3';
+    state.bitrate = '128 kbps';
+  }
+};
+
 Zvuk.prototype._fixState = function (state, layer) {
   var self = this;
   try {
@@ -2079,6 +2101,7 @@ Zvuk.prototype._fixState = function (state, layer) {
       state.artist = meta.artist || state.artist;
       state.album = meta.album || state.album;
       if (meta.albumart) { state.albumart = meta.albumart; }
+      self._applyStreamQuality(state, tid);
       return state;
     }
 
@@ -2416,6 +2439,7 @@ Zvuk.prototype.getState = function () {
     if (meta.album) { state.album = meta.album; }
     if (meta.albumart) { state.albumart = meta.albumart; }
     if (meta.duration) { state.duration = meta.duration; }
+    self._applyStreamQuality(state, tid);
     state.uri = 'zvuk/track/' + tid;
   }
 
