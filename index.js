@@ -2070,15 +2070,16 @@ Zvuk.prototype._applyStreamQuality = function (state, tid) {
     state.bitrate = '';
   } else if (q === 'high') {
     state.trackType = 'mp3';
-    // Nova показывает bitrate только если samplerate/bitdepth пусты:
-    // иначе собирает «MP3 · 44.1 kHz / 24 bit» и скрывает битрейт.
-    // У MP3 44.1/24 — формат вывода MPD/ЦАП, а не источника.
-    state.samplerate = '';
+    // Старый интерфейс Volumio показывает samplerate/bitdepth и только
+    // для webradio выводит bitrate. Nova же понимает формат «320 kbps»
+    // в поле samplerate. Кладём битрейт туда, чтобы он был виден в обоих UI;
+    // 44.1/24 — формат вывода MPD/ЦАП, а не источника.
+    state.samplerate = '320 kbps';
     state.bitdepth = '';
     state.bitrate = '320 kbps';
   } else if (q === 'mid') {
     state.trackType = 'mp3';
-    state.samplerate = '';
+    state.samplerate = '128 kbps';
     state.bitdepth = '';
     state.bitrate = '128 kbps';
   }
