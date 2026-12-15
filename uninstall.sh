@@ -19,3 +19,4 @@ if os.path.isfile(PLUGINS_JSON):
 EOF
 
 echo "Zvuk plugin uninstalled"
+echo "pluginuninstallend"

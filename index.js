@@ -186,7 +186,7 @@ Zvuk.prototype.onStart = function () {
 
   // v0.0.28: фильтр состояния — чинит кракозябры тегов MPD до попадания в UI
   try { self._installStateFilter(); } catch (e) { self.logger.error('ZVUK: state filter: ' + e); }
-  self.logger.info('ZVUK: плагин v0.0.98 запущен (мультипоток: волна играет поток своей папки — свой набор фильтров, дозаправка продолжает его)');
+  self.logger.info('ZVUK: плагин v' + self._pluginVersion() + ' запущен (мультипоток: волна играет поток своей папки — свой набор фильтров, дозаправка продолжает его)');
   // v0.0.82: хранилище потоков — миграция текущей волны в «Поток 1» при первом запуске
   try { self._streamsMigrate(); var _sa = self._streamsGetActive(); self.logger.info('ZVUK: активный поток: ' + (_sa && _sa.name ? _sa.name : 'Поток 1')); } catch (e) { self.logger.error('ZVUK: старт потоков: ' + e); }
 

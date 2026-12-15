@@ -1,6 +1,6 @@
 {
   "name": "zvuk",
-  "version": "0.1.00",
+  "version": "0.1.1",
   "description": "Звук music service for Volumio",
   "main": "index.js",
   "author": "RAV62",
@@ -13,6 +13,17 @@
     "prettyName": "Звук",
     "icon": "fa-music",
     "plugin_type": "music_service",
-    "boot_priority": "low"
+    "boot_priority": 10,
+    "architectures": [
+      "armhf",
+      "arm64"
+    ],
+    "os": [
+      "bookworm"
+    ]
+  },
+  "engines": {
+    "node": ">=20",
+    "volumio": ">=4"
   }
 }

@@ -1,6 +1,6 @@
 # ZVUK — плагин Volumio
 
-> **Стабильная версия: v0.1.00**
+> **Стабильная версия: v0.1.1**
 
 Плагин для Volumio, добавляющий музыку и радио сервиса Звук (zvuk.com):
 потоки по жанрам и настроению, FM- и цифровые радиостанции, волна-иконки потоков.
@@ -59,6 +59,13 @@ git clone https://github.com/RAV62/SberZvuk.git
 cd SberZvuk
 ```
 
+Если репозиторий уже был склонирован ранее, вместо `git clone` обновите его:
+
+```bash
+cd ~/SberZvuk
+git pull
+```
+
 ### 5. Установить плагин
 
 **Важно:** команда запускается только изнутри папки плагина, без аргументов.
@@ -71,6 +78,10 @@ volumio plugin install
 
 На вопрос `Do you want to install this plugin anyway?` ответьте `Yes`.
 
+> Если плагин уже установлен, команда установки завершится ошибкой
+> «Plugin zvuk already exists». Это не поломка: для уже установленного плагина
+> используется раздел «Обновление плагина» ниже.
+
 ### 6. Перезапустить Volumio и включить плагин
 
 ```bash
@@ -79,6 +90,39 @@ volumio vrestart
 
 Затем в веб-интерфейсе: **Настройки → Плагины → Установленные плагины** —
 включите ZVUK тумблером.
+
+## Если установка не проходит
+
+### Папка уже существует
+
+Если при `git clone` появляется `destination path 'SberZvuk' already exists and is not an empty directory`, повторно клонировать репозиторий не нужно. Обновите существующий клон:
+
+```bash
+cd ~/SberZvuk
+git fetch --tags
+git pull --ff-only
+```
+
+### Ошибка прав или остатки старой установки
+
+Если установка падает из-за прав доступа или остатков прежней версии, верните владельца каталогу плагинов и удалите старый каталог самого плагина. Каталог настроек `/data/configuration/music_service/zvuk` при этом не затрагивается — там лежат токен и настройки.
+
+Перед удалением рекомендуется сделать резервную копию, как описано в [ROLLBACK.md](ROLLBACK.md). Затем проверьте, что именно находится в каталоге:
+
+```bash
+ls -la /data/plugins | grep -E 'zvuk|music_service'
+```
+
+Если в выводе остался каталог `/data/plugins/zvuk` от прежней установки, выполните:
+
+```bash
+sudo chown -R volumio:volumio /data/plugins
+sudo rm -rf /data/plugins/zvuk
+cd ~/SberZvuk
+volumio plugin install
+```
+
+Команда `rm -rf` удаляет только файлы плагина в указанном каталоге. Не удаляйте `/data/configuration/music_service/zvuk`, если хотите сохранить токен и настройки. После установки выполните `volumio vrestart`.
 
 ## Обновление плагина
 
@@ -104,11 +148,11 @@ volumio vrestart
 
 ## Известные предупреждения при установке
 
-Эти строки не являются ошибкой, установка продолжается:
+Начиная с v0.1.1 в `package.json` указаны `engines` (Node >= 20, Volumio >= 4), поэтому предупреждения об отсутствии информации о версиях Node/Volumio появляться не должны.
+
+Если Volumio всё же предупредит, что плагин не проверен для этой версии, установка может продолжиться:
 
 ```
-The plugin has no node version dependency information.
-The plugin has no Volumio version dependency information.
 The plugin may not work on this version of Volumio
 ```
 
@@ -118,10 +162,14 @@ The plugin may not work on this version of Volumio
 
 ```bash
 journalctl -u volumio --no-pager -n 100 | grep -i "ZVUK: плагин"
-# ZVUK: плагин v0.1.00 запущен
+# ZVUK: плагин v0.1.1 запущен
 ```
 
 ## Репозиторий
 
 Автор и поддержка: [RAV62/SberZvuk](https://github.com/RAV62/SberZvuk).
-Актуальная стабильная версия помечена тегом `v0.1.00-stable`.
+Актуальная стабильная версия помечена тегом `v0.1.1-stable`.
+
+История версий: [CHANGELOG.md](CHANGELOG.md).
+
+Порядок отката: [ROLLBACK.md](ROLLBACK.md).
