@@ -33,7 +33,6 @@ const Q_SEARCH = 'query search($query: String, $limit: Int = 20) { search(query:
 const TRACKS_BATCH_SIZE = 100;
 const Q_COLLECTION_PLAYLISTS = 'query getCollection { collection { playlists { id title duration image { src } } } }';
 const Q_PLAYLIST = 'query getPlaylists($ids: [ID!]!) { getPlaylists(ids: $ids) { id title tracks { id } } }';
-const Q_PLAYLISTS_META = 'query getPlaylists($ids: [ID!]!) { getPlaylists(ids: $ids) { id title duration image { src } } }';
 // Фолбэк-запрос прямых ссылок на поток через GraphQL (качества mid/high/flac)
 const Q_STREAM = 'query getMedia($ids: [ID!]!) { getTracks(ids: $ids) { id stream { mid high flac } } }';
 
@@ -953,6 +952,32 @@ function artistsStr(node) {
   return names.join(', ');
 }
 
+// v0.1.26: данные /sapi/grid (свежие секции Звука по токену пользователя).
+function gridImage(node) {
+  if (!node) { return ''; }
+  if (node.image && node.image.src) { return cover(node); }
+  var url = node.image_url || node.imageUrl || '';
+  if (url && url.charAt(0) === '/') { url = 'https://zvuk.com' + url; }
+  return url;
+}
+
+function gridArtistNames(node) {
+  if (!node) { return ''; }
+  var list = Array.isArray(node.artist_names) ? node.artist_names : [];
+  if (!list.length) {
+    list = (node.artists || []).map(function (a) { return a && (a.title || a.name); });
+  }
+  return list.filter(function (x) { return x; }).map(function (x) { return fixMojibake(String(x)); }).join(', ');
+}
+
+function gridActionName(action) {
+  var url = action && action.url;
+  if (!url) { return null; }
+  var m = /[?&]name=([^&]+)/.exec(url);
+  if (!m) { return null; }
+  try { return decodeURIComponent(m[1]); } catch (e) { return m[1]; }
+}
+
 function trackToItem(t) {
   if (!t || t.id === null || t.id === undefined || !t.title) { return null; }
   var rel = t.release || {};
@@ -1180,85 +1205,264 @@ Zvuk.prototype.removeFromFavourites = function (data) {
     });
 };
 
-// v0.1.25: редакционные подборки. Grid отдаёт ID только с анонимным токеном,
-// поэтому сначала берём его из профиля (без пользовательской авторизации).
-Zvuk.prototype._getEditorialPlaylistIds = function (force) {
+// v0.1.26: свежие секции и фильтры Звука из /sapi/grid по токену пользователя.
+Zvuk.prototype._getSapiGrid = function (name, force) {
   var self = this;
-  var now = Date.now();
-  if (!force && self._editorialIds && (now - (self._editorialIdsAt || 0)) < 600000) {
-    return libQ.resolve(self._editorialIds);
+  if (!self.token) {
+    return libQ.reject(zvukAuthError('Токен не задан — введите его в настройках плагина Звук'));
   }
-
-  var jar = {};
-  return self._tinyGetJson('https://zvuk.com/api/tiny/profile', null, jar)
-    .then(function (profile) {
-      var token = profile && profile.result && profile.result.token;
-      if (!token) { throw new Error('Звук не выдал анонимный токен для подборок'); }
-      return self._tinyGetJson(
-        'https://zvuk.com/api/tiny/grid/content?name=editorial_playlist&ranker_enabled=true',
-        token, jar
-      );
-    })
-    .then(function (data) {
-      var page = data && data.result && data.result.page;
-      var rows = (page && page.data) || [];
-      var ids = [];
-      var seen = {};
-      rows.forEach(function (row) {
-        if (row && row.type === 'playlist' && row.id !== undefined && row.id !== null) {
-          var id = String(row.id);
-          if (!seen[id]) { seen[id] = true; ids.push(id); }
-        }
-      });
-      if (ids.length) {
-        self._editorialIds = ids;
-        self._editorialIdsAt = Date.now();
-      }
-      return ids;
-    })
-    .fail(function (e) {
-      self.logger.warn('ZVUK: подборки недоступны: ' + e);
-      return [];
-    });
+  var key = String(name);
+  self._sapiGridCache = self._sapiGridCache || {};
+  var cached = self._sapiGridCache[key];
+  if (!force && cached && (Date.now() - cached.at) < 60000) {
+    return libQ.resolve(cached.data);
+  }
+  return self._tinyGetJson(
+    'https://zvuk.com/sapi/grid?name=' + encodeURIComponent(key),
+    self.token, {}
+  ).then(function (body) {
+    var data = (body && body.result) || {};
+    self._sapiGridCache[key] = { at: Date.now(), data: data };
+    return data;
+  });
 };
 
-Zvuk.prototype._getEditorialPlaylists = function () {
+Zvuk.prototype._gridItem = function (grid, row, liked, allowSynth) {
+  if (!grid || !row) { return null; }
+  var type = row.type;
+  var id = row.id;
+  if (id === undefined || id === null) { return null; }
+  var key = String(id);
+  liked = liked || {};
+
+  if (type === 'playlist') {
+    var p = (grid.playlists || {})[key];
+    if (!p) {
+      // Секция «Рекомендации» содержит синтез-плейлисты, которых нет в
+      // ресурсах grid; они открываются через zvuk/synth/<id>.
+      if (allowSynth) {
+        return {
+          service: 'zvuk', type: 'folder',
+          title: 'Плейлист ' + key,
+          icon: 'fa fa-list',
+          uri: 'zvuk/synth/' + key
+        };
+      }
+      return null;
+    }
+    if (!p.title) { return null; }
+    var part = gridImage(p);
+    return {
+      service: 'zvuk',
+      type: 'folder-with-favourites',
+      favourite: !!(liked.playlists && liked.playlists[key]),
+      title: fixMojibake(p.title),
+      albumart: part,
+      icon: part ? undefined : 'fa fa-list',
+      uri: 'zvuk/playlist/' + key
+    };
+  }
+
+  if (type === 'release') {
+    var r = (grid.releases || {})[key];
+    if (!r || !r.title) { return null; }
+    var rart = gridImage(r);
+    return {
+      service: 'zvuk',
+      type: 'folder-with-favourites',
+      favourite: !!(liked.releases && liked.releases[key]),
+      title: fixMojibake(r.title),
+      artist: gridArtistNames(r),
+      albumart: rart,
+      icon: rart ? undefined : 'fa fa-music',
+      uri: 'zvuk/release/' + key
+    };
+  }
+
+  if (type === 'artist') {
+    var a = (grid.artists || {})[key];
+    if (!a || !a.title) { return null; }
+    var aart = gridImage(a);
+    return {
+      service: 'zvuk',
+      type: 'folder-with-favourites',
+      favourite: !!(liked.artists && liked.artists[key]),
+      title: fixMojibake(a.title),
+      albumart: aart,
+      icon: aart ? undefined : 'fa fa-user',
+      uri: 'zvuk/artist/' + key
+    };
+  }
+
+  if (type === 'track') {
+    var t = (grid.tracks || {})[key];
+    if (!t || !t.title) { return null; }
+    var tart = gridImage(t);
+    var ttitle = fixMojibake(t.title);
+    return {
+      service: 'zvuk',
+      type: 'song',
+      title: ttitle,
+      name: ttitle,
+      artist: gridArtistNames(t),
+      album: fixMojibake(t.release_title || ''),
+      albumart: tart,
+      icon: tart ? undefined : 'fa fa-music',
+      uri: 'zvuk/track/' + key,
+      duration: t.duration || 0
+    };
+  }
+
+  return null;
+};
+
+Zvuk.prototype._gridSectionItems = function (grid, section, liked, parentUri) {
   var self = this;
-  return self._getEditorialPlaylistIds()
-    .then(function (ids) {
-      if (!ids.length) { return []; }
-      return libQ.all([
-        self._gql(Q_PLAYLISTS_META, 'getPlaylists', { ids: ids }),
-        self._getLikedSets()
-      ]).then(function (results) {
-        var byId = {};
-        ((results[0] || {}).getPlaylists || []).forEach(function (p) {
-          if (p && p.id !== undefined && p.id !== null) { byId[String(p.id)] = p; }
-        });
-        var liked = results[1] || {};
-        var items = [];
-        ids.forEach(function (id) {
-          var p = byId[id];
-          if (!p || !p.title) { return; }
-          self._plParents[id] = 'zvuk/editorial';
-          var art = cover(p);
-          items.push({
-            service: 'zvuk',
-            type: 'folder-with-favourites',
-            favourite: !!(liked.playlists && liked.playlists[id]),
-            title: fixMojibake(p.title),
-            albumart: art,
-            icon: art ? undefined : 'fa fa-list',
-            uri: 'zvuk/playlist/' + id
-          });
-        });
-        return items;
-      });
-    })
-    .fail(function (e) {
-      self.logger.error('ZVUK: подборки: ' + e);
-      return [];
+  var items = [];
+  var allowSynth = !!(section && section.content && section.content.list === 'recommender_playlists');
+  ((section && section.data) || []).forEach(function (row) {
+    var item = self._gridItem(grid, row, liked, allowSynth);
+    if (!item) { return; }
+    if (item.type === 'song') { self._rememberMeta(item); }
+    if (parentUri) {
+      if (item.uri.indexOf('zvuk/playlist/') === 0) {
+        self._plParents[item.uri.replace('zvuk/playlist/', '')] = parentUri;
+      } else if (item.uri.indexOf('zvuk/release/') === 0) {
+        self._releaseParents[item.uri.replace('zvuk/release/', '')] = parentUri;
+      }
+    }
+    items.push(item);
+  });
+  return items;
+};
+
+Zvuk.prototype._gridSectionFolders = function (gridName, grid) {
+  var self = this;
+  var items = [];
+  var sections = ((grid.page || {}).sections) || [];
+  sections.forEach(function (section, index) {
+    if (!section || !section.header || !section.header.title) { return; }
+    if (section.type !== 'content' && section.type !== 'carousel') { return; }
+    var data = section.data || [];
+    if (!data.length) { return; }
+    var allowSynth = !!(section.content && section.content.list === 'recommender_playlists');
+    var supported = false;
+    var art = '';
+    for (var i = 0; i < data.length; i++) {
+      var candidate = self._gridItem(grid, data[i], {}, allowSynth);
+      if (!candidate) { continue; }
+      supported = true;
+      if (!art && candidate.albumart) { art = candidate.albumart; }
+      if (art) { break; }
+    }
+    if (!supported) { return; }
+    items.push({
+      service: 'zvuk',
+      type: 'folder',
+      title: fixMojibake(section.header.title),
+      albumart: art,
+      icon: art ? undefined : 'fa fa-list',
+      uri: 'zvuk/gridsection/' + encodeURIComponent(gridName) + '/' + index
     });
+  });
+  return items;
+};
+
+Zvuk.prototype._getRootSections = function () {
+  var self = this;
+  function safeGrid(name) {
+    return self._getSapiGrid(name).fail(function (e) {
+      self.logger.warn('ZVUK: grid ' + name + ': ' + e);
+      return { page: { sections: [] } };
+    });
+  }
+  return libQ.all([
+    safeGrid('zvuk_grid_main'),
+    safeGrid('zvuk_grid_new')
+  ]).then(function (grids) {
+    var items = [];
+    var seen = {};
+    function add(gridName, grid) {
+      self._gridSectionFolders(gridName, grid).forEach(function (item) {
+        if (seen[item.title]) { return; }
+        seen[item.title] = true;
+        items.push(item);
+      });
+    }
+    add('zvuk_grid_main', grids[0]);
+    add('zvuk_grid_new', grids[1]);
+    return items;
+  });
+};
+
+Zvuk.prototype._getGridCategories = function () {
+  var self = this;
+  return self._getSapiGrid('zvuk_grid_genres').then(function (grid) {
+    var sections = ((grid.page || {}).sections) || [];
+    var title = 'Жанры и настроения';
+    var categorySection = null;
+    sections.forEach(function (section) {
+      if (section && section.header && section.header.title) {
+        title = fixMojibake(section.header.title);
+      }
+      if (!categorySection && (section.data || []).some(function (row) {
+        return row && row.action && row.action.url;
+      })) {
+        categorySection = section;
+      }
+    });
+    self._gridTitles = self._gridTitles || {};
+    var items = [];
+    ((categorySection && categorySection.data) || []).forEach(function (row) {
+      var name = gridActionName(row && row.action);
+      if (!name || !row.title) { return; }
+      self._gridTitles[name] = fixMojibake(row.title);
+      var art = gridImage(row);
+      items.push({
+        service: 'zvuk',
+        type: 'folder',
+        title: fixMojibake(row.title),
+        albumart: art,
+        icon: art ? undefined : 'fa fa-music',
+        uri: 'zvuk/grid/' + encodeURIComponent(name)
+      });
+    });
+    return { title: title, items: items };
+  });
+};
+
+Zvuk.prototype._getGridFlatItems = function (grid, parentUri) {
+  var self = this;
+  return self._getLikedSets().then(function (liked) {
+    var items = [];
+    var seen = {};
+    (((grid.page || {}).sections) || []).forEach(function (section) {
+      self._gridSectionItems(grid, section, liked, parentUri).forEach(function (item) {
+        if (seen[item.uri]) { return; }
+        seen[item.uri] = true;
+        items.push(item);
+      });
+    });
+    return items;
+  });
+};
+
+Zvuk.prototype._getGridSection = function (gridName, index, parentUri) {
+  var self = this;
+  return libQ.all([
+    self._getSapiGrid(gridName),
+    self._getLikedSets()
+  ]).then(function (results) {
+    var grid = results[0];
+    var liked = results[1];
+    var section = ((((grid.page || {}).sections) || [])[index]) || null;
+    if (!section) { return { title: 'Подборки', items: [] }; }
+    var title = (section.header && section.header.title) || 'Подборки';
+    return {
+      title: fixMojibake(title),
+      items: self._gridSectionItems(grid, section, liked, parentUri)
+    };
+  });
 };
 
 Zvuk.prototype._getUserPlaylists = function () {
@@ -3065,20 +3269,133 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
         });
       });
   } else if (uri === 'zvuk/editorial') {
-    self._getEditorialPlaylists()
+    self._getRootSections()
       .then(function (items) {
+        items.push({
+          service: 'zvuk',
+          type: 'folder',
+          title: 'Жанры и настроения',
+          icon: 'fa fa-sliders',
+          uri: 'zvuk/grid/genres'
+        });
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Подборки', availableListViews: ['grid', 'list'], items: items }]
+          }
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: подборки: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else if (uri === 'zvuk/grid/genres') {
+    self._getGridCategories()
+      .then(function (res) {
+        var items = res.items;
         if (!items.length) {
           items = [{
             service: 'zvuk', type: 'item-no-action',
-            title: 'Подборки сейчас недоступны',
-            subtitle: 'Звук не отдал список редакционных подборок. Попробуйте открыть позже.',
+            title: 'Жанры и настроения недоступны',
+            subtitle: 'Звук не отдал список категорий. Попробуйте открыть позже.',
             icon: 'fa fa-info-circle', uri: ''
           }];
         }
         defer.resolve({
           navigation: {
-            prev: { uri: 'zvuk' },
-            lists: [{ title: 'Подборки', availableListViews: ['grid', 'list'], items: items }]
+            prev: { uri: 'zvuk/editorial' },
+            lists: [{ title: res.title || 'Жанры и настроения', availableListViews: ['grid', 'list'], items: items }]
+          }
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: жанры и настроения: ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk/editorial' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else if (uri.indexOf('zvuk/gridsection/') === 0) {
+    var sectionRest = uri.slice('zvuk/gridsection/'.length);
+    var sectionSlash = sectionRest.lastIndexOf('/');
+    var sectionGrid = decodeURIComponent(sectionRest.slice(0, sectionSlash));
+    var sectionIndex = parseInt(sectionRest.slice(sectionSlash + 1), 10);
+    self._getGridSection(sectionGrid, sectionIndex, uri)
+      .then(function (res) {
+        var items = res.items;
+        if (!items.length) {
+          items = [{
+            service: 'zvuk', type: 'item-no-action',
+            title: 'В этой секции пока пусто',
+            icon: 'fa fa-info-circle', uri: ''
+          }];
+        }
+        var prevUri = (sectionGrid === 'zvuk_grid_main' || sectionGrid === 'zvuk_grid_new')
+          ? 'zvuk/editorial'
+          : 'zvuk/grid/' + encodeURIComponent(sectionGrid);
+        defer.resolve({
+          navigation: {
+            prev: { uri: prevUri },
+            lists: [{ title: res.title || 'Подборки', availableListViews: ['grid', 'list'], items: items }]
+          }
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: секция ' + sectionGrid + '/' + sectionIndex + ': ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk/editorial' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else if (uri.indexOf('zvuk/grid/') === 0) {
+    var gridName = decodeURIComponent(uri.slice('zvuk/grid/'.length));
+    self._getSapiGrid(gridName)
+      .then(function (grid) {
+        var items = self._gridSectionFolders(gridName, grid);
+        if (!items.length) {
+          return self._getGridFlatItems(grid, uri).then(function (flat) {
+            return {
+              title: (self._gridTitles && self._gridTitles[gridName]) || 'Подборки',
+              items: flat
+            };
+          });
+        }
+        return {
+          title: (self._gridTitles && self._gridTitles[gridName]) || 'Подборки',
+          items: items
+        };
+      })
+      .then(function (res) {
+        var items = res.items;
+        if (!items.length) {
+          items = [{
+            service: 'zvuk', type: 'item-no-action',
+            title: 'Подборки пока пусты',
+            icon: 'fa fa-info-circle', uri: ''
+          }];
+        }
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk/grid/genres' },
+            lists: [{ title: res.title, availableListViews: ['grid', 'list'], items: items }]
+          }
+        });
+      })
+      .fail(function (e) {
+        self.logger.error('ZVUK: grid ' + gridName + ': ' + e);
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk/grid/genres' },
+            lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
           }
         });
       });
