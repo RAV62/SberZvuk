@@ -3187,7 +3187,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
               {
                 service: 'zvuk',
                 type: 'item-no-action',
-                title: 'Подборки',
+                title: 'Подборки Zvuk',
                 albumart: '/albumart?sourceicon=music_service/zvuk/icons/editorial.png',
                 uri: 'zvuk/editorial'
               },
@@ -3282,7 +3282,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
     self._resetUserCaches();
     self._getRootSections(true)
       .then(function (items) {
-        items.push({
+        items.unshift({
           service: 'zvuk',
           type: 'folder',
           title: 'Жанры и настроения',
@@ -3292,7 +3292,7 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
         defer.resolve({
           navigation: {
             prev: { uri: 'zvuk' },
-            lists: [{ title: 'Подборки', availableListViews: ['grid', 'list'], items: items }]
+            lists: [{ title: 'Подборки Zvuk', availableListViews: ['grid', 'list'], items: items }]
           }
         });
       })
