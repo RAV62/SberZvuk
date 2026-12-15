@@ -21,6 +21,9 @@ const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (
 // GraphQL-запросы (по мотивам открытых клиентов API Звука)
 const Q_USER_TRACKS = 'query userTracks($orderBy: TrackOrderByType, $orderDirection: OrderDirectionType) { collection { tracks(orderBy: $orderBy, orderDirection: $orderDirection) { id collectionItemData { lastModified } } } }';
 const Q_TRACKS = 'query getTracks($ids: [ID!]!) { getTracks(ids: $ids) { id title duration explicit artists { id title image { src } } release { id title date type image { src } } } }';
+// v0.1.22: сердечко Volumio синхронизируется с коллекцией Звука.
+const M_ADD_TO_COLLECTION = 'mutation addItemToCollection($id: ID, $type: CollectionItemType) { collection { addItem(id: $id, type: $type) } }';
+const M_REMOVE_FROM_COLLECTION = 'mutation removeItemFromCollection($id: ID, $type: CollectionItemType) { collection { removeItem(id: $id, type: $type) } }';
 // v0.1.16: большие списки id (лайки, книги, плейлисты) режем на части:
 // один тяжёлый getTracks на сотни id рискует не пройти по лимитам GraphQL.
 const TRACKS_BATCH_SIZE = 100;
@@ -997,6 +1000,58 @@ Zvuk.prototype._getLikedTracks = function () {
         });
         return items;
       });
+    });
+};
+
+// v0.1.22: отметка «сердечко» в Volumio дублируется в коллекцию Звука.
+Zvuk.prototype._setTrackLikedOnZvuk = function (trackId, liked) {
+  var self = this;
+  return self._gql(
+    liked ? M_ADD_TO_COLLECTION : M_REMOVE_FROM_COLLECTION,
+    liked ? 'addItemToCollection' : 'removeItemFromCollection',
+    { id: String(trackId), type: 'track' }
+  );
+};
+
+// Локальное избранное Volumio: штатный путь ядра для service-трека.
+Zvuk.prototype._addLocalFavourite = function (uri) {
+  var self = this;
+  var pm = self.commandRouter && self.commandRouter.playListManager;
+  if (!pm || !pm.favouritesPlaylistFolder || typeof pm.commonAddToPlaylist !== 'function') {
+    return libQ.resolve();
+  }
+  return pm.commonAddToPlaylist(pm.favouritesPlaylistFolder, 'favourites', 'zvuk', uri);
+};
+
+Zvuk.prototype.addToFavourites = function (data) {
+  var self = this;
+  var uri = data && data.uri;
+  if (!uri) { return libQ.resolve(); }
+  var trackId = self._trackIdFromUri(uri);
+  var addLocal = function () { return self._addLocalFavourite(uri); };
+
+  // Радио, книги и прочие не-треки по-прежнему только локальное избранное.
+  if (!trackId) { return addLocal(); }
+
+  return self._setTrackLikedOnZvuk(trackId, true)
+    .then(function () { return addLocal(); })
+    .fail(function (e) {
+      self.logger.error('ZVUK: лайк трека ' + trackId + ' не отправлен: ' + e);
+      self.commandRouter.pushToastMessage('error', 'Звук',
+        'Трек добавлен в избранное Volumio, но не отмечен в Звуке: ' + (e && e.message ? e.message : e));
+      return addLocal();
+    });
+};
+
+Zvuk.prototype.removeFromFavourites = function (data) {
+  var self = this;
+  var trackId = self._trackIdFromUri(data && data.uri);
+  if (!trackId) { return libQ.resolve(); }
+  return self._setTrackLikedOnZvuk(trackId, false)
+    .fail(function (e) {
+      self.logger.error('ZVUK: снятие лайка трека ' + trackId + ' не отправлено: ' + e);
+      self.commandRouter.pushToastMessage('error', 'Звук',
+        'Не удалось убрать трек из избранного Звука: ' + (e && e.message ? e.message : e));
     });
 };
 
