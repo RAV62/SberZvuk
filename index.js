@@ -12,10 +12,21 @@ module.exports = Zvuk;
 
 const Radio = require('./radio.js');
 const WaveIcons = require('./wave_icons.js'); // v0.0.94: иконки потоков
+const ApiGate = require('./api_gate.js'); // v0.1.9: общий шлюз запросов к API Звука
 
 // v0.0.59: штамп сборки — радио-модуль выровнен с книжным gql (только штамп, логика без изменений)
 
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+
+function toKew(p) {
+  var d = libQ.defer();
+  p.then(function (v) { d.resolve(v); }, function (e) { d.reject(e); });
+  return d.promise;
+}
+
+function isApiStopError(e) {
+  return !!(e && (e.code === 'ZVUK_AUTH' || e.code === 'ZVUK_TRANSIENT'));
+}
 
 // GraphQL-запросы (по мотивам открытых клиентов API Звука)
 const Q_USER_TRACKS = 'query userTracks($orderBy: TrackOrderByType, $orderDirection: OrderDirectionType) { collection { tracks(orderBy: $orderBy, orderDirection: $orderDirection) { id collectionItemData { lastModified } } } }';
@@ -104,6 +115,19 @@ function Zvuk(context) {
   self._plParents = {};
   // v0.0.20: prev для релизов (релиз → свой артист или раздел «Альбомы», v0.0.22)
   self._releaseParents = {};
+  // v0.1.9: API-запросы идут через один последовательный шлюз с повторами
+  self._lastApiNoticeAt = 0;
+  self.apiGate = new ApiGate(self.logger, {
+    onRetry: function (info) {
+      var now = Date.now();
+      if (now - (self._lastApiNoticeAt || 0) < 30000) { return; }
+      self._lastApiNoticeAt = now;
+      try {
+        self.commandRouter.pushToastMessage('info', 'Звук',
+          'Звук временно ограничил запросы. Повторю через ' + Math.max(1, Math.round(info.delay / 1000)) + ' с.');
+      } catch (e) {}
+    }
+  });
   // v0.0.26: радио — каталог станций, ffmpeg-мосты, состояние для getState
   self.radio = new Radio(self.logger, self);
   // v0.0.64: конвейер белой подложки стартует вместе с плагином
@@ -565,7 +589,7 @@ Zvuk.prototype._gql = function (query, op, variables) {
   }
 
   var body = JSON.stringify({ query: query, operationName: op, variables: variables || {} });
-  var req = https.request({
+  var reqOpts = {
     hostname: 'zvuk.com',
     path: '/api/v1/graphql',
     method: 'POST',
@@ -578,38 +602,45 @@ Zvuk.prototype._gql = function (query, op, variables) {
       'User-Agent': UA,
       'Content-Length': Buffer.byteLength(body)
     }
-  }, function (res) {
-    var chunks = [];
-    res.on('data', function (c) { chunks.push(c); });
-    res.on('end', function () {
-      var text = Buffer.concat(chunks).toString('utf8');
-      if (res.statusCode === 401) {
-        defer.reject(zvukAuthError('Звук не принял токен — скопируйте свежий со страницы zvuk.com/api/tiny/profile'));
-        return;
-      }
-      if (res.statusCode === 403) {
-        defer.reject(new Error('Звук: доступ запрещён (HTTP 403)'));
-        return;
-      }
-      var data;
-      try { data = JSON.parse(text || '{}'); } catch (e) {
-        defer.reject(new Error('Звук вернул не JSON (возможно, антибот-страница)'));
-        return;
-      }
-      if (data.errors) {
-        defer.reject(new Error('Звук: ' + String(JSON.stringify(data.errors)).slice(0, 200)));
-        return;
-      }
-      defer.resolve(data.data || {});
+  };
+  function once() {
+    return new Promise(function (resolve, reject) {
+      var req = https.request(reqOpts, function (res) {
+        var chunks = [];
+        res.on('data', function (c) { chunks.push(c); });
+        res.on('end', function () {
+          resolve({ statusCode: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') });
+        });
+      });
+      req.on('error', reject);
+      req.setTimeout(15000, function () {
+        req.destroy();
+        reject(new Error('timeout'));
+      });
+      req.write(body);
+      req.end();
     });
-  });
-  req.on('error', function (e) { defer.reject(new Error('Звук: нет связи (' + e.message + ')')); });
-  req.setTimeout(15000, function () {
-    req.destroy();
-    defer.reject(new Error('Звук: таймаут запроса'));
-  });
-  req.write(body);
-  req.end();
+  }
+  toKew(self.apiGate.run(once, 'graphql ' + (op || ''))).then(function (res) {
+    if (res.statusCode === 401) {
+      defer.reject(zvukAuthError('Звук не принял токен — скопируйте свежий со страницы zvuk.com/api/tiny/profile'));
+      return;
+    }
+    if (res.statusCode === 403) {
+      defer.reject(new Error('Звук: доступ запрещён (HTTP 403)'));
+      return;
+    }
+    var data;
+    try { data = JSON.parse(res.body || '{}'); } catch (e) {
+      defer.reject(new Error('Звук вернул не JSON (возможно, антибот-страница)'));
+      return;
+    }
+    if (data.errors) {
+      defer.reject(new Error('Звук: ' + String(JSON.stringify(data.errors)).slice(0, 200)));
+      return;
+    }
+    defer.resolve(data.data || {});
+  }).fail(function (e) { defer.reject(e); });
 
   return defer.promise;
 };
@@ -619,7 +650,7 @@ Zvuk.prototype._rest = function (url) {
   var self = this;
   var defer = libQ.defer();
 
-  var req = https.request(url, {
+  var reqOpts = {
     method: 'GET',
     headers: {
       'X-Auth-Token': self.token || '',
@@ -627,37 +658,44 @@ Zvuk.prototype._rest = function (url) {
       'Referer': 'https://zvuk.com/',
       'User-Agent': UA
     }
-  }, function (res) {
-    var chunks = [];
-    res.on('data', function (c) { chunks.push(c); });
-    res.on('end', function () {
-      var text = Buffer.concat(chunks).toString('utf8');
-      if (res.statusCode === 401) {
-        defer.reject(zvukAuthError('Звук не принял токен (HTTP 401)'));
-        return;
-      }
-      if (res.statusCode === 403) {
-        defer.reject(new Error('Звук: доступ запрещён (HTTP 403)'));
-        return;
-      }
-      if (res.statusCode !== 200) {
-        defer.reject(new Error('Звук REST: HTTP ' + res.statusCode));
-        return;
-      }
-      var data;
-      try { data = JSON.parse(text || '{}'); } catch (e) {
-        defer.reject(new Error('Звук REST вернул не JSON'));
-        return;
-      }
-      defer.resolve(data);
+  };
+  function once() {
+    return new Promise(function (resolve, reject) {
+      var req = https.request(url, reqOpts, function (res) {
+        var chunks = [];
+        res.on('data', function (c) { chunks.push(c); });
+        res.on('end', function () {
+          resolve({ statusCode: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') });
+        });
+      });
+      req.on('error', reject);
+      req.setTimeout(15000, function () {
+        req.destroy();
+        reject(new Error('timeout'));
+      });
+      req.end();
     });
-  });
-  req.on('error', function (e) { defer.reject(new Error('Звук: нет связи (' + e.message + ')')); });
-  req.setTimeout(15000, function () {
-    req.destroy();
-    defer.reject(new Error('Звук: таймаут запроса'));
-  });
-  req.end();
+  }
+  toKew(self.apiGate.run(once, 'stream REST')).then(function (res) {
+    if (res.statusCode === 401) {
+      defer.reject(zvukAuthError('Звук не принял токен (HTTP 401)'));
+      return;
+    }
+    if (res.statusCode === 403) {
+      defer.reject(new Error('Звук: доступ запрещён (HTTP 403)'));
+      return;
+    }
+    if (res.statusCode !== 200) {
+      defer.reject(new Error('Звук REST: HTTP ' + res.statusCode));
+      return;
+    }
+    var data;
+    try { data = JSON.parse(res.body || '{}'); } catch (e) {
+      defer.reject(new Error('Звук REST вернул не JSON'));
+      return;
+    }
+    defer.resolve(data);
+  }).fail(function (e) { defer.reject(e); });
 
   return defer.promise;
 };
@@ -729,7 +767,7 @@ Zvuk.prototype._streamRequest = function (trackId, quality) {
         defer.resolve(url);
       })
       .fail(function (e) {
-        if (e && e.code === 'ZVUK_AUTH') {
+        if (isApiStopError(e)) {
           defer.reject(e);
           return;
         }
@@ -762,7 +800,7 @@ Zvuk.prototype.getStreamUrl = function (trackId) {
         var msg = String(e && e.message ? e.message : e);
         // Токен не принят/не задан — деградировать бессмысленно, отдаём ошибку.
         // 403 может означать недоступное качество, поэтому его не считаем auth.
-        if ((e && e.code === 'ZVUK_AUTH') || msg.indexOf('не принял токен') !== -1) { throw e; }
+        if (isApiStopError(e) || msg.indexOf('не принял токен') !== -1) { throw e; }
         if (idx + 1 < chain.length) {
           self.logger.info('ZVUK: stream via ' + q + ' failed: ' + msg + ' — trying ' + chain[idx + 1]);
           return attempt(idx + 1);
@@ -958,6 +996,7 @@ Zvuk.prototype._getCollectionArtists = function () {
       return ((data.collection || {}).artists) || [];
     })
     .fail(function (e) {
+      if (isApiStopError(e)) { throw e; }
       self.logger.info('ZVUK: collection artists (full) failed, trying minimal: ' + e);
       return self._gql(Q_COLLECTION_ARTISTS_MIN, 'getCollectionArtists', {})
         .then(function (data) {
@@ -977,6 +1016,7 @@ Zvuk.prototype._getArtistReleases = function (artistId) {
   return self._gql(Q_ARTIST, 'getArtist', { ids: [String(artistId)] })
     .then(pick)
     .fail(function (e) {
+      if (isApiStopError(e)) { throw e; }
       self.logger.info('ZVUK: artist releases (full) failed, trying minimal: ' + e);
       return self._gql(Q_ARTIST_MIN, 'getArtist', { ids: [String(artistId)] }).then(pick);
     });
@@ -1013,14 +1053,20 @@ Zvuk.prototype._getArtistTracks = function (artistId) {
       });
       if (!releases.length) { throw new Error('Звук: у артиста нет релизов'); }
       self.logger.info('ZVUK: исполнитель ' + artistId + ' — релизов ' + releases.length + ', собираем треки');
-      return libQ.all(releases.map(function (r) {
-        return self._getReleaseTracks(r.id)
-          .then(function (res) { return res.trackIds || []; })
-          .fail(function (e) {
-            self.logger.warn('ZVUK: релиз ' + r.id + ' артиста ' + artistId + ' не прочитан: ' + e);
-            return [];
-          });
-      }));
+      // v0.1.9: релизы читаем последовательно — меньше всплеск запросов
+      var chain = libQ.resolve([]);
+      releases.forEach(function (r) {
+        chain = chain.then(function (groups) {
+          return self._getReleaseTracks(r.id)
+            .then(function (res) { groups.push(res.trackIds || []); return groups; })
+            .fail(function (e) {
+              if (isApiStopError(e)) { throw e; }
+              self.logger.warn('ZVUK: релиз ' + r.id + ' артиста ' + artistId + ' не прочитан: ' + e);
+              return groups;
+            });
+        });
+      });
+      return chain;
     })
     .then(function (groups) {
       var ids = [];
@@ -1050,6 +1096,7 @@ Zvuk.prototype._getCollectionReleases = function () {
       return ((data.collection || {}).releases) || [];
     })
     .fail(function (e) {
+      if (isApiStopError(e)) { throw e; }
       self.logger.info('ZVUK: collection releases (full) failed, trying minimal: ' + e);
       return self._gql(Q_COLLECTION_RELEASES_MIN, 'getCollectionReleases', {})
         .then(function (data) {
@@ -1066,6 +1113,7 @@ Zvuk.prototype._getCollectionPodcasts = function () {
       return ((data.collection || {}).podcasts) || [];
     })
     .fail(function (e) {
+      if (isApiStopError(e)) { throw e; }
       self.logger.info('ZVUK: collection podcasts (full) failed, trying minimal: ' + e);
       return self._gql(Q_COLLECTION_PODCASTS_MIN, 'getCollectionPodcasts', {})
         .then(function (data) {
@@ -1096,6 +1144,7 @@ Zvuk.prototype._getCollectionBooks = function () {
       return ((data.collection || {}).books) || [];
     })
     .fail(function (e) {
+      if (isApiStopError(e)) { throw e; }
       self.logger.info('ZVUK: collection books (full) failed, trying minimal: ' + e);
       return self._gql(Q_COLLECTION_BOOKS_MIN, 'getCollectionBooks', {})
         .then(function (data) {
@@ -1571,7 +1620,9 @@ Zvuk.prototype.clearAddPlayTrack = function (cmd) {
     })
     .fail(function (e) {
       self.logger.error('ZVUK: clearAddPlayTrack failed: ' + e);
-      self.commandRouter.pushToastMessage('error', 'Звук', 'Не удалось получить ссылку на поток');
+      var msg = (e && (e.code === 'ZVUK_AUTH' || e.code === 'ZVUK_TRANSIENT') && e.message)
+        ? e.message : 'Не удалось получить ссылку на поток';
+      self.commandRouter.pushToastMessage('error', 'Звук', msg);
       defer.reject(e);
     });
 
