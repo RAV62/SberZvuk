@@ -2492,11 +2492,25 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
     // v0.0.88: тап по «Мои потоки» — список папок-потоков из хранилища streams.json
     var _stData = self._streamsLoad() || self._streamsMigrate();
     var _stItems = _stData.streams.map(function (st, idx) {
+      // v0.1.5: версия в URL заставляет браузер/albumart перечитать иконку
+      // после удаления потока и сдвига индексов. Без неё остаётся старая картинка.
+      var _iconFile = path.join(__dirname, 'icons', 'wave_' + idx + '.png');
+      var _iconUrl;
+      if (fs.existsSync(_iconFile)) {
+        var _iconV = '';
+        try {
+          var _iconStat = fs.statSync(_iconFile);
+          _iconV = '&v=' + Math.floor(_iconStat.mtimeMs) + '-' + _iconStat.size;
+        } catch (e) {}
+        _iconUrl = '/albumart?sourceicon=music_service/zvuk/icons/wave_' + idx + '.png' + _iconV;
+      } else {
+        _iconUrl = '/albumart?sourceicon=music_service/zvuk/icons/my_streams.png';
+      }
       return {
         service: 'zvuk',
         type: 'folder',
         title: st.name || ('Поток ' + (idx + 1)),
-        albumart: '/albumart?sourceicon=music_service/zvuk/icons/' + (fs.existsSync(path.join(__dirname, 'icons', 'wave_' + idx + '.png')) ? 'wave_' + idx + '.png' : 'my_streams.png'),
+        albumart: _iconUrl,
         uri: 'zvuk/wave/' + idx
       };
     });

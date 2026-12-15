@@ -243,13 +243,23 @@ Radio.prototype._logoHash = function (u) {
   return h.toString(16);
 };
 
+// v0.1.5: версия файла в URL — после пересборки лого браузер не показывает старую картинку
+Radio.prototype._localLogoUrl = function (name, filePath) {
+  var suffix = '';
+  try {
+    var st = fs.statSync(filePath);
+    suffix = '&v=' + Math.floor(st.mtimeMs) + '-' + st.size;
+  } catch (e) {}
+  return '/albumart?sourceicon=music_service/zvuk/icons/' + name + suffix;
+};
+
 Radio.prototype._logoLocalPath = function (st) {
   var self = this;
   if (!st.logoCdn || st.logoCdn.slice(-4) !== '.png') { return null; }
   var name = 'radio_' + String(st.id) + '_' + self._logoHash(st.logoCdn) + '.png';
   var p = path.join(self.iconsDir, name);
   try { fs.accessSync(p); } catch (e) { return null; }
-  st.logo = '/albumart?sourceicon=music_service/zvuk/icons/' + name;
+  st.logo = self._localLogoUrl(name, p);
   return p;
 };
 
@@ -405,7 +415,7 @@ Radio.prototype._logoProcess = function (st) {
         }
         try {
           fs.renameSync(tmpOut, out);
-          st.logo = '/albumart?sourceicon=music_service/zvuk/icons/' + name;
+          st.logo = self._localLogoUrl(name, out);
           resolve();
         } catch (e) { reject(e); }
       });
