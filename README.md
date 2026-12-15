@@ -1,6 +1,6 @@
 # ZVUK — плагин Volumio
 
-> **Стабильная версия: v0.1.2**
+> **Стабильная версия: v0.1.3**
 
 Плагин для Volumio, добавляющий музыку и радио сервиса Звук (zvuk.com):
 потоки по жанрам и настроению, FM- и цифровые радиостанции, волна-иконки потоков.
@@ -162,13 +162,13 @@ The plugin may not work on this version of Volumio
 
 ```bash
 journalctl -u volumio --no-pager -n 100 | grep -i "ZVUK: плагин"
-# ZVUK: плагин v0.1.2 запущен
+# ZVUK: плагин v0.1.3 запущен
 ```
 
 ## Репозиторий
 
 Автор и поддержка: [RAV62/SberZvuk](https://github.com/RAV62/SberZvuk).
-Актуальная стабильная версия помечена тегом `v0.1.2-stable`.
+Актуальная стабильная версия помечена тегом `v0.1.3-stable`.
 
 История версий: [CHANGELOG.md](CHANGELOG.md).
 

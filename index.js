@@ -143,8 +143,6 @@ Zvuk.prototype.getPluginId = function () {
 Zvuk.prototype.onVolumioStart = function () {
   var self = this;
   var defer = libQ.defer();
-  // v0.0.94: пересборка иконок потоков при старте плагина
-  try { WaveIcons.buildAll(self._streamsLoad() || self._streamsMigrate(), WAVE_GENRES); } catch (e) { }
 
   try {
     var configFile = '/data/configuration/music_service/zvuk/config.json';
@@ -156,6 +154,10 @@ Zvuk.prototype.onVolumioStart = function () {
   } catch (e) {
     self.logger.error('ZVUK: config load failed: ' + e);
   }
+
+  // v0.1.3: миграция и иконки — только после загрузки config.json,
+  // иначе старые настройки волны теряются и заменяются дефолтами.
+  try { WaveIcons.buildAll(self._streamsLoad() || self._streamsMigrate(), WAVE_GENRES); } catch (e) { }
 
   // v0.0.58: каждый файл грузится независимо — падение одного не топит остальные
   var savedChapters = self._loadJsonSafe(self._bookChapterPath, 'реестр глав');
@@ -452,10 +454,6 @@ Zvuk.prototype.saveOptions = function (data) {
       for (var _wi = 0; _wi < _wKeys.length; _wi++) { if (data[_wKeys[_wi]] !== undefined) { _waveTouched = true; } }
       for (var _wg = 0; _wg < WAVE_GENRES.length; _wg++) { if (data['wave_g_' + WAVE_GENRES[_wg].name] !== undefined) { _waveTouched = true; } }
     }
-    var _saveSel = null;
-    var _svd = self._streamsLoad() || self._streamsMigrate();
-    var _selN = Number(self.config.get('wave_stream_sel'));
-    if (isFinite(_selN) && _selN >= 0 && _svd.streams[_selN]) { _saveSel = _selN; }
     // v0.0.89: панель потоков — добавление и удаление
     var _streamsMsg = '';
     var _streamsTouched = false;
@@ -485,8 +483,17 @@ Zvuk.prototype.saveOptions = function (data) {
       self.config.set('streams_del_confirm', false);
     }
     if (_streamsMsg) { self.commandRouter.pushToastMessage('success', 'Звук', _streamsMsg); _streamsTouched = true; }
-    // v0.0.82: зеркало — значения настроек едут в активный поток хранилища
-    try { self._streamsMirrorFromConfig(_saveSel); } catch (e) { self.logger.error('ZVUK: зеркало потоков: ' + e); }
+    // v0.1.3: цель выбираем уже после добавления/удаления потоков, чтобы не
+    // писать настройки в сдвинувшийся индекс.
+    var _saveSel = null;
+    var _svd = self._streamsLoad() || self._streamsMigrate();
+    var _selN = Number(self.config.get('wave_stream_sel'));
+    if (isFinite(_selN) && _selN >= 0 && _svd.streams[_selN]) { _saveSel = _selN; }
+    // v0.0.82: зеркало — только когда пришли поля секции «Мои потоки».
+    // Сохранение токена/качества или удаление потока не должно перезаписывать фильтры.
+    if (_waveTouched) {
+      try { self._streamsMirrorFromConfig(_saveSel); } catch (e) { self.logger.error('ZVUK: зеркало потоков: ' + e); }
+    }
     self.token = self.config.get('token') || null;
     self.logger.info('ZVUK: options saved, token set: ' + (self.token ? 'yes' : 'no') +
       ', quality: ' + self.config.get('quality') +
