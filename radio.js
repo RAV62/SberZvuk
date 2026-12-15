@@ -556,6 +556,7 @@ Radio.prototype.startBridge = function (srcUrl) {
       child.on('error', function (e) { fail(new Error('радио: ffmpeg: ' + e.message)); });
       child.on('exit', function (code) {
         clients.forEach(function (res) { try { res.end(); } catch (e) {} });
+        try { if (server) { server.close(); } } catch (e) {}
         if (!done) { fail(new Error('радио: ffmpeg завершился (код ' + code + ')' + (stderrTail ? ': ' + stderrTail : ''))); }
         else { self.logger.info('ZVUK-RADIO: мост на порту ' + port + ' завершился'); }
       });
@@ -685,6 +686,7 @@ Radio.prototype.startCleanBridge = function (srcUrl) {
         if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
         if (self.bookBridge && self.bookBridge.child === child) { self.bookBridge = null; }
         clients.forEach(function (res) { try { res.end(); } catch (e) {} });
+        try { if (server) { server.close(); } } catch (e) {}
         if (!done) { fail(new Error('книга: ffmpeg завершился (код ' + code + ')' + (stderrTail ? ': ' + stderrTail : ''))); }
         else { self.logger.info('ZVUK-BOOK: мост на порту ' + port + ' завершился'); }
       });
@@ -821,10 +823,19 @@ Radio.prototype.startBookProxy = function (srcUrl) {
         var rawStart = off + start;
         var rawEnd = off + end;
         var opts = { headers: { Range: 'bytes=' + rawStart + '-' + rawEnd } };
+        // v0.1.7: освобождаем клиента ровно один раз, иначе счётчик уходил
+        // в минус и таймер простоя 90 с больше не взводился.
+        var clientDone = false;
+        var releaseClient = function () {
+          if (clientDone) { return; }
+          clientDone = true;
+          clients = Math.max(0, clients - 1);
+          armIdle();
+        };
         var creq = up.get(srcUrl, opts, function (cr) {
           if (cr.statusCode !== 206 && cr.statusCode !== 200) {
             res.writeHead(502, { 'Content-Type': 'text/plain' });
-            res.end('upstream ' + cr.statusCode); clients--; armIdle(); return;
+            res.end('upstream ' + cr.statusCode); releaseClient(); return;
           }
           var hdrs = {
             'Content-Type': mime,
@@ -840,14 +851,14 @@ Radio.prototype.startBookProxy = function (srcUrl) {
             res.writeHead(200, hdrs);
           }
           cr.on('data', function (c) { try { res.write(c); } catch (e) {} });
-          cr.on('end', function () { try { res.end(); } catch (e) {} clients--; armIdle(); });
-          cr.on('error', function () { try { res.end(); } catch (e) {} clients--; armIdle(); });
+          cr.on('end', function () { try { res.end(); } catch (e) {} releaseClient(); });
+          cr.on('error', function () { try { res.end(); } catch (e) {} releaseClient(); });
           currentUp = creq;
         });
         creq.on('error', function () {
-          try { res.end(); } catch (e) {} clients--; armIdle();
+          try { res.end(); } catch (e) {} releaseClient();
         });
-        res.on('close', function () { clients--; armIdle(); });
+        res.on('close', function () { releaseClient(); });
       });
       server.on('error', function (e) {
         if (!closed) { self.logger.warn('ZVUK-BOOK: прокси: порт: ' + e.message); }

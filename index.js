@@ -1565,6 +1565,11 @@ Zvuk.prototype._playRadio = function (track, defer) {
   var self = this;
   var rid = track.uri.replace('zvuk/radio/', '');
   self._waveActive = false; self._wavePlayingIdx = null; // v0.0.69: радио глушит дозаправку потока
+  // v0.1.7: перед новой станцией гасим прежние радио- и книжный мосты.
+  // Для прямого потока resolveStream() сам их не останавливает.
+  try { self.radio.stopAllBridges(); } catch (e) {}
+  try { self.radio.stopBookBridge(); } catch (e) {}
+  self._bookBridgeActive = false;
 
   self.radio.loadCatalog().then(function (cat) {
     var st = null;
@@ -1608,6 +1613,9 @@ Zvuk.prototype._playRadio = function (track, defer) {
   })
   .then(function () { defer.resolve({}); })
   .fail(function (e) {
+    try { self.radio.stopAllBridges(); } catch (e2) {}
+    try { self.radio.stopBookBridge(); } catch (e2) {}
+    self._bookBridgeActive = false;
     self.logger.error('ZVUK-RADIO: play failed: ' + e);
     self.commandRouter.pushToastMessage('error', 'Звук', 'Не удалось запустить радио: ' + e.message);
     defer.reject(e);
