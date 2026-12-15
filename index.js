@@ -33,6 +33,7 @@ const Q_SEARCH = 'query search($query: String, $limit: Int = 20) { search(query:
 const TRACKS_BATCH_SIZE = 100;
 const Q_COLLECTION_PLAYLISTS = 'query getCollection { collection { playlists { id title duration image { src } } } }';
 const Q_PLAYLIST = 'query getPlaylists($ids: [ID!]!) { getPlaylists(ids: $ids) { id title tracks { id } } }';
+const Q_PLAYLISTS_META = 'query getPlaylists($ids: [ID!]!) { getPlaylists(ids: $ids) { id title duration image { src } } }';
 // Фолбэк-запрос прямых ссылок на поток через GraphQL (качества mid/high/flac)
 const Q_STREAM = 'query getMedia($ids: [ID!]!) { getTracks(ids: $ids) { id stream { mid high flac } } }';
 
@@ -692,6 +693,69 @@ Zvuk.prototype._rest = function (url) {
   return defer.promise;
 };
 
+// v0.1.25: GET к Tiny API с cookie jar и редиректами.
+// Нужен для редакционных подборок: профиль отдаёт анонимный токен только
+// после редиректа с cookie, а с пользовательским токеном grid пустой.
+Zvuk.prototype._tinyGetJson = function (url, token, jar) {
+  var defer = libQ.defer();
+  var cookies = jar || {};
+  var redirects = 0;
+
+  function cookieHeader() {
+    return Object.keys(cookies).map(function (name) {
+      return name + '=' + cookies[name];
+    }).join('; ');
+  }
+
+  function go(target) {
+    var headers = {
+      'Accept': 'application/json, text/plain, */*',
+      'Accept-Language': 'ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7',
+      'Referer': 'https://zvuk.com/',
+      'Origin': 'https://zvuk.com',
+      'User-Agent': UA
+    };
+    if (token) { headers['X-Auth-Token'] = token; }
+    var cookie = cookieHeader();
+    if (cookie) { headers.Cookie = cookie; }
+
+    var req = https.request(target, { method: 'GET', headers: headers }, function (res) {
+      var chunks = [];
+      res.on('data', function (c) { chunks.push(c); });
+      res.on('end', function () {
+        (res.headers['set-cookie'] || []).forEach(function (c) {
+          var pair = c.split(';')[0];
+          var eq = pair.indexOf('=');
+          if (eq > 0) { cookies[pair.slice(0, eq)] = pair.slice(eq + 1); }
+        });
+        if ([301, 302, 307, 308].indexOf(res.statusCode) !== -1 &&
+            res.headers.location && redirects < 5) {
+          redirects++;
+          return go(new URL(res.headers.location, target).toString());
+        }
+        if (res.statusCode !== 200) {
+          defer.reject(new Error('Звук Tiny API: HTTP ' + res.statusCode));
+          return;
+        }
+        try {
+          defer.resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+        } catch (e) {
+          defer.reject(new Error('Звук Tiny API: не JSON'));
+        }
+      });
+    });
+    req.on('error', function (e) { defer.reject(new Error('Звук Tiny API: ' + e.message)); });
+    req.setTimeout(15000, function () {
+      req.destroy();
+      defer.reject(new Error('Звук Tiny API: таймаут'));
+    });
+    req.end();
+  }
+
+  go(url);
+  return defer.promise;
+};
+
 // Поиск первой http-ссылки в JSON-ответе (формат ответа может меняться)
 function findStreamUrl(obj, depth) {
   if (depth > 5 || obj === null || obj === undefined) { return null; }
@@ -1113,6 +1177,87 @@ Zvuk.prototype.removeFromFavourites = function (data) {
       self.logger.error('ZVUK: снятие лайка ' + target.type + ' ' + target.id + ' не отправлено: ' + e);
       self.commandRouter.pushToastMessage('error', 'Звук',
         'Не удалось убрать из избранного Звука: ' + (e && e.message ? e.message : e));
+    });
+};
+
+// v0.1.25: редакционные подборки. Grid отдаёт ID только с анонимным токеном,
+// поэтому сначала берём его из профиля (без пользовательской авторизации).
+Zvuk.prototype._getEditorialPlaylistIds = function (force) {
+  var self = this;
+  var now = Date.now();
+  if (!force && self._editorialIds && (now - (self._editorialIdsAt || 0)) < 600000) {
+    return libQ.resolve(self._editorialIds);
+  }
+
+  var jar = {};
+  return self._tinyGetJson('https://zvuk.com/api/tiny/profile', null, jar)
+    .then(function (profile) {
+      var token = profile && profile.result && profile.result.token;
+      if (!token) { throw new Error('Звук не выдал анонимный токен для подборок'); }
+      return self._tinyGetJson(
+        'https://zvuk.com/api/tiny/grid/content?name=editorial_playlist&ranker_enabled=true',
+        token, jar
+      );
+    })
+    .then(function (data) {
+      var page = data && data.result && data.result.page;
+      var rows = (page && page.data) || [];
+      var ids = [];
+      var seen = {};
+      rows.forEach(function (row) {
+        if (row && row.type === 'playlist' && row.id !== undefined && row.id !== null) {
+          var id = String(row.id);
+          if (!seen[id]) { seen[id] = true; ids.push(id); }
+        }
+      });
+      if (ids.length) {
+        self._editorialIds = ids;
+        self._editorialIdsAt = Date.now();
+      }
+      return ids;
+    })
+    .fail(function (e) {
+      self.logger.warn('ZVUK: подборки недоступны: ' + e);
+      return [];
+    });
+};
+
+Zvuk.prototype._getEditorialPlaylists = function () {
+  var self = this;
+  return self._getEditorialPlaylistIds()
+    .then(function (ids) {
+      if (!ids.length) { return []; }
+      return libQ.all([
+        self._gql(Q_PLAYLISTS_META, 'getPlaylists', { ids: ids }),
+        self._getLikedSets()
+      ]).then(function (results) {
+        var byId = {};
+        ((results[0] || {}).getPlaylists || []).forEach(function (p) {
+          if (p && p.id !== undefined && p.id !== null) { byId[String(p.id)] = p; }
+        });
+        var liked = results[1] || {};
+        var items = [];
+        ids.forEach(function (id) {
+          var p = byId[id];
+          if (!p || !p.title) { return; }
+          self._plParents[id] = 'zvuk/editorial';
+          var art = cover(p);
+          items.push({
+            service: 'zvuk',
+            type: 'folder-with-favourites',
+            favourite: !!(liked.playlists && liked.playlists[id]),
+            title: fixMojibake(p.title),
+            albumart: art,
+            icon: art ? undefined : 'fa fa-list',
+            uri: 'zvuk/playlist/' + id
+          });
+        });
+        return items;
+      });
+    })
+    .fail(function (e) {
+      self.logger.error('ZVUK: подборки: ' + e);
+      return [];
     });
 };
 
@@ -2828,6 +2973,13 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
               {
                 service: 'zvuk',
                 type: 'item-no-action',
+                title: 'Подборки',
+                albumart: '/albumart?sourceicon=music_service/zvuk/icons/editorial.png',
+                uri: 'zvuk/editorial'
+              },
+              {
+                service: 'zvuk',
+                type: 'item-no-action',
                 title: 'Исполнители',
                 albumart: '/albumart?sourceicon=music_service/zvuk/icons/artists.png',
                 uri: 'zvuk/artists'
@@ -2909,6 +3061,24 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
           navigation: {
             prev: { uri: 'zvuk' },
             lists: [{ title: 'Ошибка: ' + e.message, availableListViews: ['list'], items: [] }]
+          }
+        });
+      });
+  } else if (uri === 'zvuk/editorial') {
+    self._getEditorialPlaylists()
+      .then(function (items) {
+        if (!items.length) {
+          items = [{
+            service: 'zvuk', type: 'item-no-action',
+            title: 'Подборки сейчас недоступны',
+            subtitle: 'Звук не отдал список редакционных подборок. Попробуйте открыть позже.',
+            icon: 'fa fa-info-circle', uri: ''
+          }];
+        }
+        defer.resolve({
+          navigation: {
+            prev: { uri: 'zvuk' },
+            lists: [{ title: 'Подборки', availableListViews: ['grid', 'list'], items: items }]
           }
         });
       });
