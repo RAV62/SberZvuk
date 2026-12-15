@@ -26,6 +26,8 @@ const M_ADD_TO_COLLECTION = 'mutation addItemToCollection($id: ID, $type: Collec
 const M_REMOVE_FROM_COLLECTION = 'mutation removeItemFromCollection($id: ID, $type: CollectionItemType) { collection { removeItem(id: $id, type: $type) } }';
 // v0.1.23: состав коллекции — для сердечек у альбомов, исполнителей, плейлистов и подкастов.
 const Q_COLLECTION_LIKED = 'query userCollection { collection { tracks { id } releases { id } artists { id } playlists { id } podcasts { id } episodes { id } } }';
+// v0.1.24: полнотекстовый поиск Звука для общего поиска Volumio.
+const Q_SEARCH = 'query search($query: String, $limit: Int = 20) { search(query: $query) { tracks(limit: $limit) { page { total } items { id title duration explicit artists { id title image { src } } release { id title date type image { src } explicit artists { id title image { src } } } } } artists(limit: $limit) { page { total } items { id title image { src } } } releases(limit: $limit) { page { total } items { id title date type image { src } explicit artists { id title image { src } } } } playlists(limit: $limit) { page { total } items { id title isPublic description duration image { src } } } podcasts(limit: $limit) { page { total } items { id title explicit image { src } authors { id name } } } books(limit: $limit) { page { total } items { id title authorNames } } } }';
 // v0.1.16: большие списки id (лайки, книги, плейлисты) режем на части:
 // один тяжёлый getTracks на сотни id рискует не пройти по лимитам GraphQL.
 const TRACKS_BATCH_SIZE = 100;
@@ -2658,6 +2660,125 @@ Zvuk.prototype.getState = function () {
   }
 
   return state;
+};
+
+// v0.1.24: общий поиск Volumio. Возвращаем массив секций, как MPD.
+Zvuk.prototype.search = function (query) {
+  var self = this;
+  var value = query && query.value ? String(query.value).trim() : '';
+  if (!value) { return libQ.resolve([]); }
+
+  return libQ.all([
+    self._gql(Q_SEARCH, 'search', { query: value, limit: 20 }),
+    self._getLikedSets()
+  ]).then(function (results) {
+    var search = (results[0] || {}).search || {};
+    var liked = results[1] || {};
+    var sections = [];
+
+    var tracks = ((search.tracks || {}).items || []).map(trackToItem).filter(function (item) { return item; });
+    if (tracks.length) {
+      tracks.forEach(function (item) { self._rememberMeta(item); });
+      sections.push({ title: 'Треки', availableListViews: ['list'], items: tracks });
+    }
+
+    var artists = ((search.artists || {}).items || [])
+      .filter(function (a) { return a && a.id !== undefined && a.title; })
+      .map(function (a) {
+        var art = cover(a);
+        return {
+          service: 'zvuk',
+          type: 'folder-with-favourites',
+          favourite: !!(liked.artists && liked.artists[String(a.id)]),
+          title: fixMojibake(a.title),
+          albumart: art,
+          icon: art ? undefined : 'fa fa-user',
+          uri: 'zvuk/artist/' + a.id
+        };
+      });
+    if (artists.length) {
+      sections.push({ title: 'Исполнители', availableListViews: ['grid', 'list'], items: artists });
+    }
+
+    var releases = ((search.releases || {}).items || [])
+      .filter(function (r) { return r && r.id !== undefined && r.title; })
+      .map(function (r) {
+        var art = cover(r);
+        return {
+          service: 'zvuk',
+          type: 'folder-with-favourites',
+          favourite: !!(liked.releases && liked.releases[String(r.id)]),
+          title: fixMojibake(r.title),
+          artist: fixMojibake(artistsStr(r)),
+          albumart: art,
+          icon: art ? undefined : 'fa fa-music',
+          uri: 'zvuk/release/' + r.id
+        };
+      });
+    if (releases.length) {
+      sections.push({ title: 'Альбомы', availableListViews: ['grid', 'list'], items: releases });
+    }
+
+    var playlists = ((search.playlists || {}).items || [])
+      .filter(function (p) { return p && p.id !== undefined && p.title; })
+      .map(function (p) {
+        var art = cover(p);
+        return {
+          service: 'zvuk',
+          type: 'folder-with-favourites',
+          favourite: !!(liked.playlists && liked.playlists[String(p.id)]),
+          title: fixMojibake(p.title),
+          albumart: art,
+          icon: art ? undefined : 'fa fa-list',
+          uri: 'zvuk/playlist/' + p.id
+        };
+      });
+    if (playlists.length) {
+      sections.push({ title: 'Плейлисты', availableListViews: ['grid', 'list'], items: playlists });
+    }
+
+    var podcasts = ((search.podcasts || {}).items || [])
+      .filter(function (p) { return p && p.id !== undefined && p.title; })
+      .map(function (p) {
+        var art = cover(p);
+        var authors = (p.authors || []).map(function (a) { return fixMojibake(a && a.name); }).filter(Boolean).join(', ');
+        return {
+          service: 'zvuk',
+          type: 'folder-with-favourites',
+          favourite: !!(liked.podcasts && liked.podcasts[String(p.id)]),
+          title: fixMojibake(p.title),
+          artist: authors,
+          albumart: art,
+          icon: art ? undefined : 'fa fa-podcast',
+          uri: 'zvuk/podcast/' + p.id
+        };
+      });
+    if (podcasts.length) {
+      sections.push({ title: 'Подкасты', availableListViews: ['grid', 'list'], items: podcasts });
+    }
+
+    var books = ((search.books || {}).items || [])
+      .filter(function (b) { return b && b.id !== undefined && b.title; })
+      .map(function (b) {
+        var authors = Array.isArray(b.authorNames) ? b.authorNames.join(', ') : (b.authorNames || '');
+        return {
+          service: 'zvuk',
+          type: 'folder',
+          title: fixMojibake(b.title),
+          artist: fixMojibake(authors),
+          icon: 'fa fa-book',
+          uri: 'zvuk/book/' + b.id + '?t=' + Date.now()
+        };
+      });
+    if (books.length) {
+      sections.push({ title: 'Книги', availableListViews: ['list'], items: books });
+    }
+
+    return sections;
+  }).fail(function (e) {
+    self.logger.warn('ZVUK: поиск не удался: ' + e);
+    return [];
+  });
 };
 
 // ---------- Браузинг ----------
