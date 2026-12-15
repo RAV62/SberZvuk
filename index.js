@@ -792,42 +792,66 @@ function cover(node) {
 
 // v0.0.27: лечение «кракозябр» в метаданных аудиокниг (у части каталога Звука
 // русские строки приходят перекодированными: байты CP1251, прочитанные как Latin-1).
-// Кандидат — строка целиком из символов до U+00FF; если после обратного
-// декодирования появился кириллический текст, меняем на него.
-// Корректные строки не трогаются: в них есть символы выше Latin-1 либо нет кириллицы.
+// Кандидат — строка целиком из символов до U+00FF. После обратного
+// декодирования должно получиться достаточно кириллицы и не должно быть
+// слов, где латинские и кириллические буквы перемешаны: именно так выглядит
+// нормальный латинский текст вроде «crème brûlée» или «Übermäßig».
 var _CP1251_HI = 'АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдежзийклмнопрстуфхцчшщъыьэюя';
 var _CP1251_SPECIAL = { 0xA8: 'Ё', 0xB8: 'ё', 0xB9: '№', 0xAB: '«', 0xBB: '»',
   0x85: '…', 0x91: '\u2018', 0x92: '\u2019', 0x93: '\u201C', 0x94: '\u201D', 0x96: '\u2013', 0x97: '\u2014' };
-// v0.0.32: грубая детекция кракозябр (CP1251, прочитанный как Latin-1)
-Zvuk.prototype._looksMojibake = function (s) {
-  if (typeof s !== 'string' || !s) { return false; }
-  var bad = 0, n = 0;
-  for (var i = 0; i < s.length; i++) {
-    var c = s.charCodeAt(i);
-    if (c < 32) { continue; }
-    n++;
-    if (c >= 0xC0 && c <= 0xFF) { bad++; }
-  }
-  if (n === 0) { return false; }
-  return bad / n > 0.2;
-};
-
-function fixMojibake(s) {
-  if (typeof s !== 'string' || !s) { return s; }
-  for (var i = 0; i < s.length; i++) {
-    if (s.charCodeAt(i) > 255) { return s; } // есть символы выше Latin-1 — строка корректна
-  }
+function decodeCp1251Mojibake(s) {
   var out = '';
   for (var j = 0; j < s.length; j++) {
     var b = s.charCodeAt(j);
     out += (b < 0x80) ? s.charAt(j) : (b >= 0xC0 ? _CP1251_HI.charAt(b - 0xC0) : (_CP1251_SPECIAL[b] || s.charAt(j)));
   }
+  return out;
+}
+
+// v0.1.15: ложные срабатывания на нормальном латинском тексте с диакритикой.
+function looksLikeCp1251Mojibake(s) {
+  if (typeof s !== 'string' || !s) { return false; }
+  for (var i = 0; i < s.length; i++) {
+    if (s.charCodeAt(i) > 255) { return false; } // есть символы выше Latin-1 — строка корректна
+  }
+  var out = decodeCp1251Mojibake(s);
   var cyr = 0;
+  var hasMixedWord = false;
+  var longCyrWord = false;
+  var wordHasLatin = false;
+  var wordHasCyr = false;
+  var wordLen = 0;
+  function flushWord() {
+    if (wordHasLatin && wordHasCyr) { hasMixedWord = true; }
+    if (wordHasCyr && wordLen >= 2) { longCyrWord = true; }
+    wordHasLatin = false;
+    wordHasCyr = false;
+    wordLen = 0;
+  }
   for (var k = 0; k < out.length; k++) {
     var cc = out.charCodeAt(k);
-    if (cc >= 0x400 && cc <= 0x4FF) { cyr++; }
+    var isLatin = (cc >= 0x41 && cc <= 0x5A) || (cc >= 0x61 && cc <= 0x7A);
+    var isCyr = cc >= 0x0400 && cc <= 0x04FF;
+    if (isLatin || isCyr) {
+      wordLen++;
+      if (isLatin) { wordHasLatin = true; }
+      if (isCyr) { wordHasCyr = true; cyr++; }
+    } else {
+      flushWord();
+    }
   }
-  return cyr >= 3 ? out : s;
+  flushWord();
+  return cyr >= 3 && !hasMixedWord && longCyrWord;
+}
+
+// v0.0.32: детекция кракозябр (CP1251, прочитанный как Latin-1)
+Zvuk.prototype._looksMojibake = function (s) {
+  return looksLikeCp1251Mojibake(s);
+};
+
+function fixMojibake(s) {
+  if (!looksLikeCp1251Mojibake(s)) { return s; }
+  return decodeCp1251Mojibake(s);
 }
 
 function artistsStr(node) {
