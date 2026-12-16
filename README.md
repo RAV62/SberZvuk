@@ -1,4 +1,4 @@
-> **Архив.** Актуальный код: [RAV62/volumio/plugins/sberzvuk](https://github.com/RAV62/volumio/tree/main/plugins/sberzvuk). Этот репозиторий получает только переходный релиз v0.1.37, после которого плагин обновляется из монорепозитория.
+> **Архив.** Актуальный код: [RAV62/volumio/plugins/sberzvuk](https://github.com/RAV62/volumio/tree/main/plugins/sberzvuk). Установленные версии получают переходный релиз v0.1.37 через кнопку «Обновить и перезапустить»; после него обновление идёт из монорепозитория.
 
 # ZVUK — плагин Volumio
 
@@ -354,9 +354,9 @@ sudo find /data/plugins/music_service/zvuk -name '*.bak' -delete
   они не пересобирались заново;
 - `radio_catalog.json` — кэш списка радиостанций.
 
-Если планируете обновляться командой `volumio plugin update`, исходный клон
-`/home/volumio/volumio/plugins/sberzvuk` лучше оставить; при обновлении кнопкой в настройках он
-не нужен.
+Если планируете обновляться командой `volumio plugin update`, клон
+монорепозитория `/home/volumio/volumio` лучше оставить; при обновлении кнопкой
+в настройках он не нужен.
 
 ## Репозиторий
 
