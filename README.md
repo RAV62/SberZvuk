@@ -1,8 +1,8 @@
-> **Архив.** Актуальный код: [RAV62/volumio/plugins/sberzvuk](https://github.com/RAV62/volumio/tree/main/plugins/sberzvuk). Установленные версии получают переходный релиз v0.1.37 через кнопку «Обновить и перезапустить»; после него обновление идёт из монорепозитория.
+> **Архив.** Актуальный код: [RAV62/volumio/plugins/sberzvuk](https://github.com/RAV62/volumio/tree/main/plugins/sberzvuk). Установленные версии получают переходный релиз v0.1.38 через кнопку «Обновить и перезапустить»; после него обновление идёт из монорепозитория.
 
 # ZVUK — плагин Volumio
 
-> **Стабильная версия: v0.1.37**
+> **Стабильная версия: v0.1.38**
 
 ![Главный экран плагина ZVUK в Volumio](https://raw.githubusercontent.com/RAV62/volumio/main/plugins/sberzvuk/screenshots/plugin.png)
 
@@ -277,6 +277,11 @@ volumio vrestart
 зависимостей. При ошибке записи или `install.sh` изменённые файлы возвращаются
 из `.bak`, перезапуск Volumio не выполняется.
 
+С v0.1.37 обновление идёт через общий модуль `plugin-update` из
+`RAV62/volumio`: кнопка работает без `.git` и не требует локального клона.
+Монорепозиторий — `https://github.com/RAV62/volumio`, папка плагина —
+`plugins/sberzvuk`.
+
 Важно: сама версия 0.1.17 ещё устанавливается старым обновлятором. Защита начинает
 действовать для обновлений, которые ставит уже установленная 0.1.17, то есть
 начиная со следующего обновления после неё.
@@ -310,7 +315,7 @@ The plugin may not work on this version of Volumio
 
 ```bash
 journalctl -u volumio --no-pager -n 100 | grep -i "ZVUK: плагин"
-# ZVUK: плагин v0.1.37 запущен
+# ZVUK: плагин v0.1.38 запущен
 ```
 
 ## Освободить место после установки
@@ -323,14 +328,18 @@ journalctl -u volumio --no-pager -n 100 | grep -i "ZVUK: плагин"
 **«Обновления»** настроек: она удалит перечисленное ниже и покажет тост, сколько
 места освободилось.
 
-Исходный клон репозитория нужен только для установки и обновления через
-`volumio plugin update`. Если вы обновляетесь кнопкой в настройках, клон можно
+Старый одиночный клон `/home/volumio/SberZvuk` был нужен только старой
+версии. Если он остался и вы больше не обновляетесь из него, его можно
 удалить:
 
 ```bash
-sudo rm -f /home/volumio/volumio/plugins/sberzvuk/*.zip
-sudo rm -rf /home/volumio/volumio/plugins/sberzvuk
+sudo rm -rf /home/volumio/SberZvuk
 ```
+
+Клон монорепозитория `/home/volumio/volumio` общий для `radio-for-me` и
+`zvuk`. Кнопка «Удалить ненужные файлы» его не удаляет. Если не планируете
+обновляться через `volumio plugin update`, его можно удалить вручную, но тогда
+пропадёт исходный код обоих плагинов.
 
 Временные файлы установщика:
 
@@ -361,7 +370,7 @@ sudo find /data/plugins/music_service/zvuk -name '*.bak' -delete
 ## Репозиторий
 
 Автор и поддержка: [RAV62/volumio](https://github.com/RAV62/volumio/tree/main/plugins/sberzvuk).
-Актуальная стабильная версия помечена тегом `v0.1.37-stable`.
+Актуальная стабильная версия помечена тегом `v0.1.38-stable`.
 
 История версий: [CHANGELOG.md](CHANGELOG.md).
 

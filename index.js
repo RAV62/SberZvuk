@@ -3976,7 +3976,7 @@ Zvuk.prototype._updatesDescription = function () {
   } else {
     desc += ' Для проверки нажмите «Проверить обновления».';
   }
-  desc += ' Кнопка «Удалить ненужные файлы» уберёт исходный клон репозитория, временные файлы установщика и старые .bak; настройки, плагин и логотипы не тронет.';
+  desc += ' Кнопка «Удалить ненужные файлы» уберёт старый одиночный клон /home/volumio/SberZvuk (если остался), временные файлы установщика и старые .bak; клон монорепозитория, настройки, плагин и логотипы не тронет.';
   return desc;
 };
 
@@ -3991,6 +3991,85 @@ Zvuk.prototype._compareVersions = function (a, b) {
     if (na < nb) { return -1; }
   }
   return 0;
+};
+
+// v0.1.36: кнопка «Удалить ненужные файлы» в секции «Обновления».
+// Удаляет старый одиночный клон /home/volumio/SberZvuk (если остался),
+// временные файлы установщика и старые .bak. Клон монорепозитория
+// /home/volumio/volumio не трогает: он общий для radio-for-me и zvuk.
+Zvuk.prototype.cleanupUnusedFiles = function () {
+  var self = this;
+  var removed = 0;
+  var freed = 0;
+  var errors = [];
+
+  function sizeOf(p) {
+    try {
+      var st = fs.lstatSync(p);
+      if (st.isSymbolicLink()) { return 0; }
+      if (!st.isDirectory()) { return st.size || 0; }
+      var total = 0;
+      fs.readdirSync(p).forEach(function (name) {
+        total += sizeOf(path.join(p, name));
+      });
+      return total;
+    } catch (e) { return 0; }
+  }
+
+  function remove(p, label) {
+    if (!fs.existsSync(p)) { return; }
+    var size = sizeOf(p);
+    try {
+      fs.rmSync(p, { recursive: true, force: true });
+      removed++;
+      freed += size;
+      self.logger.info('ZVUK: cleanup: удалено ' + p + ' (' + size + ' байт)');
+    } catch (e) {
+      errors.push(label + ': ' + (e && e.message ? e.message : e));
+      self.logger.warn('ZVUK: cleanup: не удалось удалить ' + p + ': ' + e);
+    }
+  }
+
+  var clone = '/home/volumio/SberZvuk';
+  if (fs.existsSync(clone) && fs.existsSync(path.join(clone, '.git'))) {
+    remove(clone, 'старый клон репозитория');
+  }
+  remove('/tmp/plugins', 'временные файлы установщика');
+  remove('/data/temp/downloaded_plugin', 'временные файлы установщика');
+  remove('/tmp/installog', 'лог установщика');
+  remove('/tmp/zvuk-npm-install.log', 'лог установки зависимостей');
+
+  var backups = [];
+  function findBackups(dir, depth) {
+    if (depth > 3) { return; }
+    var entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
+    entries.forEach(function (entry) {
+      if (entry.isDirectory()) {
+        if (entry.name === 'node_modules' || entry.name === '.git') { return; }
+        findBackups(path.join(dir, entry.name), depth + 1);
+      } else if (entry.isFile() && /\.bak$/.test(entry.name)) {
+        backups.push(path.join(dir, entry.name));
+      }
+    });
+  }
+  findBackups(__dirname, 0);
+  backups.forEach(function (p) { remove(p, 'резервная копия'); });
+
+  var freedMb = (freed / 1048576).toFixed(1).replace('.', ',');
+  var removedText = 'Удалено объектов: ' + removed + ', освобождено ' + freedMb + ' МБ.';
+  if (errors.length) {
+    var errText = 'Очистка завершена с ошибками: ' + errors.slice(0, 2).join('; ');
+    if (errors.length > 2) { errText += ' и ещё ' + (errors.length - 2); }
+    if (removed) { errText = removedText + ' ' + errText; }
+    self.commandRouter.pushToastMessage('warning', 'Звук', errText);
+  } else if (removed) {
+    self.commandRouter.pushToastMessage('success', 'Звук', removedText);
+  } else {
+    self.commandRouter.pushToastMessage('success', 'Звук', 'Лишних файлов не найдено.');
+  }
+  self.logger.info('ZVUK: cleanup: объектов ' + removed + ', ошибок ' + errors.length + ', освобождено ' + freed + ' байт');
+  return libQ.resolve();
 };
 
 // v0.1.37: обновление через общий модуль plugin-update (монорепо RAV62/volumio).

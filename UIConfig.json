@@ -152,7 +152,7 @@
           "type": "label",
           "element": "label",
           "label": "Место на диске после установки",
-          "description": "После установки и проверки плагина можно нажать «Удалить ненужные файлы» в секции «Обновления» или сделать это вручную: удалить исходный клон /home/volumio/SberZvuk (если не обновляетесь из него), /tmp/plugins, /data/temp/downloaded_plugin, /tmp/installog и старые .bak в каталоге плагина. Кнопка покажет тост с объёмом освобождённого места. Не удаляйте /data/configuration/music_service/zvuk, node_modules, icons/radio_*.png, icons/.bgver и radio_catalog.json."
+"description": "После установки и проверки плагина можно нажать «Удалить ненужные файлы» в секции «Обновления» или сделать это вручную: удалить старый клон /home/volumio/SberZvuk (если остался), /tmp/plugins, /data/temp/downloaded_plugin, /tmp/installog и старые .bak в каталоге плагина. Клон монорепозитория /home/volumio/volumio кнопка не трогает. Кнопка покажет тост с объёмом освобождённого места. Не удаляйте /data/configuration/music_service/zvuk, node_modules, icons/radio_*.png, icons/.bgver и radio_catalog.json."
         }
       ]
     },
