@@ -27,6 +27,7 @@ function Radio(logger, plugin) {
   this.seedPath = path.join(__dirname, 'radio_catalog_seed.json');
   this.catalog = null;
   this.catalogFetched = false; // выкачка из сети уже пробовалась
+  this.catalogLoading = false; // v0.1.34: статус для индикатора загрузки в списке радио
   this.bridges = {};           // id станции -> { child, port }
   this.nextPort = 9901;
   this.bookBridge = null;      // v0.0.38: мост главы книги
@@ -131,7 +132,9 @@ Radio.prototype.loadCatalogNative = function () {
       return cached ? Promise.resolve(cached) : Promise.reject(new Error('радио: каталог недоступен'));
     }
     self.catalogFetched = true;
+    self.catalogLoading = true;
     return self._fetchCatalog().then(function (all) {
+      self.catalogLoading = false;
       if (all && all.length) {
         self.catalog = all;
         try { var tmpP = self.cachePath + '.tmp'; fs.writeFileSync(tmpP, JSON.stringify(all, null, 2)); fs.renameSync(tmpP, self.cachePath); } catch (e) { self.logger.info('ZVUK-RADIO: кэш каталога не записан: ' + e); } // v0.0.59: атомарная запись — обрыв питания не оставит битого каталога
@@ -146,6 +149,7 @@ Radio.prototype.loadCatalogNative = function () {
       throw new Error('радио: каталог пуст');
     }).catch(function (e) {
       self.catalogFetched = false; // v0.0.59: разрешаем повтор при следующем открытии папки
+      self.catalogLoading = false;
       self.logger.info('ZVUK-RADIO: выкачка не удалась (' + e.message + ')' + (cached ? ' — работаем на seed/кеше' : ''));
       if (cached) { return cached; }
       throw new Error('радио: каталог недоступен (' + e.message + ')');
@@ -453,6 +457,30 @@ Radio.prototype.getGroupNative = function (group) {
       return t === group;
     });
   });
+};
+
+// v0.1.34: состояние для подсказки «идёт загрузка» в списке радио.
+Radio.prototype.loadStatus = function () {
+  var self = this;
+  var cat = self.catalog || [];
+  var total = 0;
+  var done = 0;
+  cat.forEach(function (st) {
+    if (!st || !st.logoCdn) { return; }
+    total++;
+    if (st.logo && String(st.logo).indexOf('/albumart?sourceicon=music_service/zvuk/icons/radio_') === 0) {
+      done++;
+    }
+  });
+  var logoBusy = ((self.logoQueue ? self.logoQueue.length : 0) + (self.logoActive || 0)) > 0;
+  var tokenAvailable = !!(self.plugin && self.plugin.token);
+  return {
+    catalogBusy: !!self.catalogLoading && tokenAvailable,
+    logoBusy: logoBusy,
+    logoDone: done,
+    logoTotal: total,
+    logoPercent: total ? Math.round(done * 100 / total) : 0
+  };
 };
 
 Radio.prototype.getStation = function (id) {

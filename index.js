@@ -3143,6 +3143,31 @@ Zvuk.prototype._iconUrl = function (name) {
   return url;
 };
 
+// v0.1.34: подсказка-прогресс в списке радио, чтобы ожидание было понятным.
+Zvuk.prototype._radioStatusItem = function (status) {
+  if (!status) { return null; }
+  if (status.catalogBusy) {
+    return {
+      service: 'zvuk', type: 'item-no-action',
+      title: 'Загружаем список радиостанций…',
+      subtitle: 'Это займёт несколько секунд; цифровые станции и логотипы появятся автоматически.',
+      icon: 'fa fa-spinner fa-spin', uri: ''
+    };
+  }
+  if (status.logoBusy) {
+    var width = 12;
+    var filled = Math.round(width * (status.logoPercent || 0) / 100);
+    var bar = '[' + new Array(filled + 1).join('#') + new Array(width - filled + 1).join('.') + ']';
+    return {
+      service: 'zvuk', type: 'item-no-action',
+      title: 'Загружаем логотипы станций: ' + status.logoDone + ' из ' + status.logoTotal,
+      subtitle: bar + ' ' + (status.logoPercent || 0) + '% — можно слушать уже сейчас',
+      icon: 'fa fa-spinner fa-spin', uri: ''
+    };
+  }
+  return null;
+};
+
 Zvuk.prototype.getBrowseSources = function () {
   return [{
     name: 'Звук',
@@ -3804,16 +3829,19 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
       });
   } else if (uri === 'zvuk/radio') {
     // v0.0.60: корень радио — две папки, каталог разделён через BroadcastType
+    var radioItems = [
+      { service: 'zvuk', type: 'folder', title: 'FM-радио', albumart: '/albumart?sourceicon=music_service/zvuk/icons/radio_fm.png', uri: 'zvuk/radio/group/fm' },
+      { service: 'zvuk', type: 'folder', title: 'Цифровые станции', albumart: '/albumart?sourceicon=music_service/zvuk/icons/radio_digital.png', uri: 'zvuk/radio/group/digital' }
+    ];
+    var radioStatusItem = self._radioStatusItem(self.radio.loadStatus ? self.radio.loadStatus() : null);
+    if (radioStatusItem) { radioItems.unshift(radioStatusItem); }
     defer.resolve({
       navigation: {
         prev: { uri: 'zvuk' },
         lists: [{
           title: 'Радио',
           availableListViews: ['grid', 'list'],
-          items: [
-            { service: 'zvuk', type: 'folder', title: 'FM-радио', albumart: '/albumart?sourceicon=music_service/zvuk/icons/radio_fm.png', uri: 'zvuk/radio/group/fm' },
-            { service: 'zvuk', type: 'folder', title: 'Цифровые станции', albumart: '/albumart?sourceicon=music_service/zvuk/icons/radio_digital.png', uri: 'zvuk/radio/group/digital' }
-          ]
+          items: radioItems
         }]
       }
     });
@@ -3838,6 +3866,8 @@ Zvuk.prototype.handleBrowseUri = function (uri) {
             uri: 'zvuk/radio/' + st.id
           };
         });
+        var groupStatusItem = self._radioStatusItem(self.radio.loadStatus ? self.radio.loadStatus() : null);
+        if (groupStatusItem) { items.unshift(groupStatusItem); }
         if (!items.length) {
           items = [{
             service: 'zvuk', type: 'item-no-action',
