@@ -4,7 +4,7 @@
 
 > **Стабильная версия: v0.1.37**
 
-![Главный экран плагина ZVUK в Volumio](screenshots/plugin.png)
+![Главный экран плагина ZVUK в Volumio](https://raw.githubusercontent.com/RAV62/volumio/main/plugins/sberzvuk/screenshots/plugin.png)
 
 Плагин для Volumio, добавляющий музыку, подборки, поиск, книги и радио сервиса
 Звук (zvuk.com): поток по жанрам и настроению, FM- и цифровые радиостанции,
