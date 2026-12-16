@@ -146,6 +146,13 @@
           "element": "label",
           "label": "Если трек не стартует",
           "description": "Проверьте токен, выбранное качество и повторите. Звук иногда отвечает HTTP 418 (ограничение сервиса): плагин делает повторы, но гарантии нет. При 401/403 обновите токен и проверьте подписку; если интерфейс показывает старые данные — обновите страницу."
+        },
+        {
+          "id": "instr_space",
+          "type": "label",
+          "element": "label",
+          "label": "Место на диске после установки",
+          "description": "После установки и проверки плагина можно удалить исходный клон /home/volumio/SberZvuk (если не обновляетесь из него), /tmp/plugins, /data/temp/downloaded_plugin, /tmp/installog и старые .bak в каталоге плагина. Не удаляйте /data/configuration/music_service/zvuk, node_modules, icons/radio_*.png, icons/.bgver и radio_catalog.json."
         }
       ]
     },
