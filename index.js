@@ -12,7 +12,7 @@ module.exports = Zvuk;
 
 const Radio = require('./radio.js');
 const WaveIcons = require('./wave_icons.js'); // v0.0.94: иконки потоков
-const UpdateGuard = require('./update_guard.js'); // v0.1.17: проверка и откат обновления
+const PluginUpdater = require('./plugin-update'); // v0.1.37: общий модуль обновления плагинов RAV62
 
 // v0.0.59: штамп сборки — радио-модуль выровнен с книжным gql (только штамп, логика без изменений)
 
@@ -98,6 +98,32 @@ function Zvuk(context) {
   self.commandRouter = self.context.coreCommand;
   self.logger = self.context.logger;
   self.configManager = self.context.configManager;
+  self._updater = PluginUpdater.createUpdater({
+    repo: 'RAV62/volumio',
+    repoPath: 'plugins/sberzvuk',
+    branch: 'main',
+    root: __dirname,
+    logger: self.logger,
+    userAgent: UA,
+    skipFiles: ['config.json', '.gitignore', '.gitattributes'],
+    skipPrefixes: ['screenshots/'],
+    binaryPrefixes: ['icons/', 'assets/', 'fonts/'],
+    optionalPrefixes: ['icons/', 'assets/', 'fonts/'],
+    runInstall: true,
+    restart: true,
+    restartDelay: 5000,
+    onApplied: function () {
+      try {
+        var iconsDir = path.join(__dirname, 'icons');
+        fs.readdirSync(iconsDir).forEach(function (f) {
+          if (/^wave_\d+\.(png|json)$/.test(f)) fs.unlinkSync(path.join(iconsDir, f));
+        });
+        self.logger.info('ZVUK: update: кэш волны-иконок очищен');
+      } catch (e) {
+        self.logger.error('ZVUK: update: cache clear: ' + e);
+      }
+    }
+  });
 
   self.config = new vconf();
   self.token = null;
@@ -3967,108 +3993,23 @@ Zvuk.prototype._compareVersions = function (a, b) {
   return 0;
 };
 
-// Репозиторий для обновлений: repo_url из настроек, иначе origin гит-клона ~/zvuk-test
-Zvuk.prototype._resolveRepo = function () {
-  var self = this;
-  var defer = libQ.defer();
-  var configured = self.config.get('repo_url');
-  if (configured && String(configured).indexOf('/') > 0) {
-    var clean = String(configured).replace(/\.git$/, '').replace(/^.*github\.com[\/:]/, '');
-    defer.resolve(clean);
-    return defer.promise;
-  }
-  exec('git -C /home/volumio/zvuk-test remote get-url origin', { timeout: 5000 }, function (err, stdout) {
-    if (err || !stdout) {
-      defer.reject(new Error('Репозиторий не найден — укажите repo_url в config.json (формат: владелец/имя)'));
-      return;
-    }
-    var trimmed = String(stdout).trim().replace(/\.git$/, '');
-    var m = trimmed.match(/github\.com[\/:]([^\/]+)\/([^\/]+)/);
-    if (!m) {
-      defer.reject(new Error('Origin не похож на GitHub: ' + trimmed));
-      return;
-    }
-    defer.resolve(m[1] + '/' + m[2]);
-  });
-  return defer.promise;
-};
-
-// v0.0.64: бинарное скачивание (PNG-иконки) — без перекодировки в текст
-Zvuk.prototype._rawBin = function (filePath) {
-  var self = this;
-  return self._resolveRepo().then(function (repo) {
-    return self._rawBinFrom(repo, 'main', filePath)
-      .fail(function () { return self._rawBinFrom(repo, 'master', filePath); });
-  });
-};
-
-Zvuk.prototype._rawBinFrom = function (repo, branch, filePath) {
-  var defer = libQ.defer();
-  var url = 'https://raw.githubusercontent.com/' + repo + '/' + branch + '/' + filePath;
-  var req = https.get(url, { headers: { 'User-Agent': UA } }, function (res) {
-    var chunks = [];
-    res.on('data', function (c) { chunks.push(c); });
-    res.on('end', function () {
-      if (res.statusCode === 200) {
-        defer.resolve(Buffer.concat(chunks));
-      } else {
-        defer.reject(new Error('HTTP ' + res.statusCode + ' (' + branch + '): ' + filePath));
-      }
-    });
-  });
-  req.on('error', function (e) { defer.reject(new Error('Сеть: ' + e.message)); });
-  req.setTimeout(15000, function () {
-    req.destroy();
-    defer.reject(new Error('Таймаут скачивания ' + filePath));
-  });
-  return defer.promise;
-};
-
-
-// Скачивание файла из raw GitHub: сначала ветка main, при неудаче — master
-Zvuk.prototype._githubRaw = function (filePath) {
-  var self = this;
-  return self._resolveRepo().then(function (repo) {
-    return self._rawFromBranch(repo, 'main', filePath)
-      .fail(function () { return self._rawFromBranch(repo, 'master', filePath); });
-  });
-};
-
-Zvuk.prototype._rawFromBranch = function (repo, branch, filePath) {
-  var defer = libQ.defer();
-  var url = 'https://raw.githubusercontent.com/' + repo + '/' + branch + '/' + filePath;
-  var req = https.get(url, { headers: { 'User-Agent': UA } }, function (res) {
-    var chunks = [];
-    res.on('data', function (c) { chunks.push(c); });
-    res.on('end', function () {
-      if (res.statusCode === 200) {
-        defer.resolve(Buffer.concat(chunks).toString('utf8'));
-      } else {
-        defer.reject(new Error('HTTP ' + res.statusCode + ' (' + branch + '): ' + filePath));
-      }
-    });
-  });
-  req.on('error', function (e) { defer.reject(new Error('Сеть: ' + e.message)); });
-  req.setTimeout(15000, function () {
-    req.destroy();
-    defer.reject(new Error('Таймаут скачивания ' + filePath));
-  });
-  return defer.promise;
-};
-
+// v0.1.37: обновление через общий модуль plugin-update (монорепо RAV62/volumio).
+// Без .git: дерево GitHub API + raw + SHA-1 + update_guard (проверка и откат).
 Zvuk.prototype.checkForUpdate = function () {
   var self = this;
+  var defer = libQ.defer();
   var localVersion = self._pluginVersion();
   self.logger.info('ZVUK: checkForUpdate, local ' + localVersion);
-  return self._githubRaw('package.json').then(function (pkgText) {
-    var remoteVersion;
-    try {
-      remoteVersion = JSON.parse(pkgText).version || '0.0.0';
-    } catch (e) {
-      remoteVersion = '0.0.0';
+  self._updater.checkForUpdate(function (err, info) {
+    if (err) {
+      self.logger.error('ZVUK: checkForUpdate failed: ' + (err.message || err));
+      self.commandRouter.pushToastMessage('error', 'Звук', 'Не удалось проверить обновления: ' + (err.message || err));
+      defer.resolve();
+      return;
     }
+    var remoteVersion = info.remoteVersion;
     self._lastCheckedVersion = remoteVersion;
-    var cmp = self._compareVersions(remoteVersion, localVersion);
+    var cmp = PluginUpdater.compareVersions(remoteVersion, localVersion);
     if (cmp > 0) {
       self.commandRouter.pushToastMessage('success', 'Звук',
         'Доступно обновление: ' + remoteVersion + ' (установлена ' + localVersion + '). Нажмите «Обновить и перезапустить».');
@@ -4078,322 +4019,36 @@ Zvuk.prototype.checkForUpdate = function () {
       self.commandRouter.pushToastMessage('success', 'Звук', 'На GitHub ' + remoteVersion + ', локально ' + localVersion + '.');
     }
     self._pushUIConfig();
-  }).fail(function (e) {
-    self.logger.error('ZVUK: checkForUpdate failed: ' + e);
-    self.commandRouter.pushToastMessage('error', 'Звук', 'Не удалось проверить обновления: ' + e.message);
-  });
-};
-
-Zvuk.prototype.updateAndRestart = function () {
-  var self = this;
-  var localVersion = self._pluginVersion();
-  self.logger.info('ZVUK: updateAndRestart requested, local ' + localVersion);
-  return self._githubRaw('package.json').then(function (pkgText) {
-    var remoteVersion;
-    try {
-      remoteVersion = JSON.parse(pkgText).version || '0.0.0';
-    } catch (e) {
-      throw new Error('GitHub вернул некорректный package.json');
-    }
-    // v0.0.98: сравнение версий больше не блокирует обновление — сверяем файлы
-    // по git-хэшам из дерева репо: коммит без бампа версии тоже дойдёт до малины.
-    // v0.0.98: список файлов берём из GitHub API (дерево репо) — любой новый файл
-    // попадает в обновление автоматически, вручную держать список больше не нужно.
-    var fetched = [];
-    var aborted = false;
-    var queue = [];      // текстовые файлы к скачиванию
-    var textQueue = [];  // v0.0.98: собирается из дерева репо
-    var binQueue = [];   // бинарные файлы к скачиванию
-    var shaMap = {};     // git-хэши файлов из репо
-
-    // v0.0.27: строгое обновление — текстовые файлы обязательны. Один не скачался —
-    // обновление отменяется целиком: файлы пишутся только после того, как
-    // скачались все, поэтому установленная версия остаётся рабочей.
-    function abortUpdate(f, reason) {
-      if (aborted) { return; }
-      aborted = true;
-      queue = [];
-      binQueue = [];
-      self.logger.error('ZVUK: update aborted on required file ' + f + ': ' + reason);
-      self.commandRouter.pushToastMessage('error', 'Звук',
-        'Обновление не удалось: ' + f + ' — ' + reason + '. Установленная версия не изменена.');
-    }
-
-    // v0.0.98: git-blob sha1 локального содержимого — чтобы не качать неизменившееся
-    function nextOne() {
-      if (aborted) { return; }
-      if (!queue.length) { self._fetchBinaries(remoteVersion, fetched, binQueue, shaMap, abortUpdate); return; }
-      var f = queue.shift();
-      self._githubRaw(f).then(function (body) {
-        if (!body || !String(body).length) {
-          abortUpdate(f, 'пустой ответ с GitHub');
-          return;
-        }
-        var expected = shaMap[f];
-        if (expected && UpdateGuard.gitBlobSha(body) !== expected) {
-          abortUpdate(f, 'SHA-1 не совпал с GitHub');
-          return;
-        }
-        fetched.push({ file: f, body: body });
-        self.logger.info('ZVUK: update: fetched ' + f + ' (' + String(body).length + ' байт)');
-        nextOne();
-      }).fail(function (e) {
-        abortUpdate(f, e && e.message ? e.message : String(e));
-      });
-    }
-
-    self._treeFiles().then(function (allFiles) {
-      if (aborted) { return; }
-      (allFiles || []).forEach(function (t) { shaMap[t.path] = t.sha; });
-      if (shaMap['package.json'] && UpdateGuard.gitBlobSha(pkgText) !== shaMap['package.json']) {
-        abortUpdate('package.json', 'SHA-1 не совпал с GitHub');
-        return;
-      }
-      // бинарные папки (иконки, обложки, шрифты) — некритичны; остальной текст — обязателен
-      var BIN_PREFIXES = ['icons/', 'assets/', 'fonts/'];
-      // config.json не обновляем: там живые настройки пользователя
-      var SKIP = ['config.json', '.gitignore', '.gitattributes'];
-      (allFiles || []).forEach(function (t) {
-        var f = t.path;
-        if (SKIP.indexOf(f) >= 0) { return; }
-        var isBin = BIN_PREFIXES.some(function (p) { return f.indexOf(p) === 0; });
-        if (!isBin && !fs.existsSync(path.join(__dirname, f))) {
-          textQueue.push(f); // нового файла нет на устройстве — обязательно докачать
-          return;
-        }
-        var localSha = null;
-        try { localSha = UpdateGuard.gitBlobSha(fs.readFileSync(path.join(__dirname, f))); } catch (e) { localSha = null; }
-        if (t.sha && localSha && t.sha === localSha) {
-          self.logger.info('ZVUK: update: без изменений, пропускаю ' + f);
-          return;
-        }
-        (isBin ? binQueue : textQueue).push(f);
-      });
-      self.logger.info('ZVUK: update: к обновлению — текстовых ' + textQueue.length + ', бинарных ' + binQueue.length);
-      if (!textQueue.length && !binQueue.length) {
-        self.commandRouter.pushToastMessage('success', 'Звук',
-          'Все файлы актуальны: установлена ' + remoteVersion + '.');
-        return;
-      }
-      queue = textQueue;
-      nextOne();
-    }).fail(function (e) {
-      abortUpdate('(список файлов)', e && e.message ? e.message : String(e));
-    });
-  }).fail(function (e) {
-    self.logger.error('ZVUK: updateAndRestart failed: ' + e);
-    self.commandRouter.pushToastMessage('error', 'Звук', 'Обновление не удалось: ' + e.message);
-  });
-};
-
-// v0.0.98: бинарники (иконки, обложки, шрифты) докачиваются; сетевая ошибка
-// такого файла не критична, но с v0.1.17 несовпадение SHA-1 отменяет обновление.
-// Список приходит из дерева репо — новые папки и файлы подхватываются автоматически.
-Zvuk.prototype._fetchBinaries = function (remoteVersion, fetched, binList, shaMap, abortUpdate) {
-  var self = this;
-  function next(i) {
-    if (i >= binList.length) { self._applyUpdate(remoteVersion, fetched); return; }
-    self._rawBin(binList[i]).then(function (buf) {
-      var expected = shaMap ? shaMap[binList[i]] : null;
-      if (expected && UpdateGuard.gitBlobSha(buf) !== expected) {
-        if (abortUpdate) { abortUpdate(binList[i], 'SHA-1 не совпал с GitHub'); }
-        return;
-      }
-      fetched.push({ file: binList[i], body: buf, binary: true });
-      self.logger.info('ZVUK: update: fetched ' + binList[i]);
-      next(i + 1);
-    }).fail(function (e) {
-      self.logger.info('ZVUK: update: бинарный файл ' + binList[i] + ' не скачался (' + (e && e.message ? e.message : String(e)) + ') — ставим обновление без него');
-      next(i + 1);
-    });
-  }
-  next(0);
-};
-
-// v0.0.98: полный список файлов репо из GitHub API — заменяет ручной список
-Zvuk.prototype._treeFiles = function () {
-  var self = this;
-  return self._resolveRepo().then(function (repo) {
-    return self._treeFromBranch(repo, 'main')
-      .fail(function () { return self._treeFromBranch(repo, 'master'); });
-  });
-};
-
-Zvuk.prototype._treeFromBranch = function (repo, branch) {
-  var defer = libQ.defer();
-  var url = 'https://api.github.com/repos/' + repo + '/git/trees/' + branch + '?recursive=1';
-  var req = https.get(url, { headers: { 'User-Agent': UA } }, function (res) {
-    var chunks = [];
-    res.on('data', function (c) { chunks.push(c); });
-    res.on('end', function () {
-      if (res.statusCode !== 200) {
-        defer.reject(new Error('HTTP ' + res.statusCode + ' (дерево ' + branch + ')'));
-        return;
-      }
-      try {
-        var data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        if (data.truncated) {
-          defer.reject(new Error('Список файлов GitHub усечён'));
-          return;
-        }
-        var files = (data.tree || [])
-          .filter(function (t) { return t.type === 'blob'; })
-          .map(function (t) { return { path: t.path, sha: t.sha || null }; });
-        defer.resolve(files);
-      } catch (e) {
-        defer.reject(new Error('GitHub вернул некорректный список файлов'));
-      }
-    });
-  });
-  req.on('error', function (e) { defer.reject(new Error('Сеть: ' + e.message)); });
-  req.setTimeout(15000, function () {
-    req.destroy();
-    defer.reject(new Error('Таймаут списка файлов'));
+    defer.resolve();
   });
   return defer.promise;
 };
 
-
-// v0.1.36: кнопка «Удалить ненужные файлы» в секции «Обновления».
-Zvuk.prototype.cleanupUnusedFiles = function () {
+Zvuk.prototype.updateAndRestart = function () {
   var self = this;
-  var removed = 0;
-  var freed = 0;
-  var errors = [];
-
-  function sizeOf(p) {
-    try {
-      var st = fs.lstatSync(p);
-      if (st.isSymbolicLink()) { return 0; }
-      if (!st.isDirectory()) { return st.size || 0; }
-      var total = 0;
-      fs.readdirSync(p).forEach(function (name) {
-        total += sizeOf(path.join(p, name));
-      });
-      return total;
-    } catch (e) { return 0; }
-  }
-
-  function remove(p, label) {
-    if (!fs.existsSync(p)) { return; }
-    var size = sizeOf(p);
-    try {
-      fs.rmSync(p, { recursive: true, force: true });
-      removed++;
-      freed += size;
-      self.logger.info('ZVUK: cleanup: удалено ' + p + ' (' + size + ' байт)');
-    } catch (e) {
-      errors.push(label + ': ' + (e && e.message ? e.message : e));
-      self.logger.warn('ZVUK: cleanup: не удалось удалить ' + p + ': ' + e);
+  var defer = libQ.defer();
+  var localVersion = self._pluginVersion();
+  self.logger.info('ZVUK: updateAndRestart requested, local ' + localVersion);
+  self._updater.update(function (err, result) {
+    if (err) {
+      self.logger.error('ZVUK: updateAndRestart failed: ' + (err.message || err));
+      self.commandRouter.pushToastMessage('error', 'Звук',
+        'Обновление не удалось: ' + (err.message || err) + '. Установленная версия не изменена.');
+      defer.resolve();
+      return;
     }
-  }
-
-  var clone = '/home/volumio/SberZvuk';
-  if (fs.existsSync(clone) && fs.existsSync(path.join(clone, '.git'))) {
-    remove(clone, 'клон репозитория');
-  }
-  remove('/tmp/plugins', 'временные файлы установщика');
-  remove('/data/temp/downloaded_plugin', 'временные файлы установщика');
-  remove('/tmp/installog', 'лог установщика');
-  remove('/tmp/zvuk-npm-install.log', 'лог установки зависимостей');
-
-  var backups = [];
-  function findBackups(dir, depth) {
-    if (depth > 3) { return; }
-    var entries;
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
-    entries.forEach(function (entry) {
-      if (entry.isDirectory()) {
-        if (entry.name === 'node_modules' || entry.name === '.git') { return; }
-        findBackups(path.join(dir, entry.name), depth + 1);
-      } else if (entry.isFile() && /\.bak$/.test(entry.name)) {
-        backups.push(path.join(dir, entry.name));
-      }
-    });
-  }
-  findBackups(__dirname, 0);
-  backups.forEach(function (p) { remove(p, 'резервная копия'); });
-
-  var freedMb = (freed / 1048576).toFixed(1).replace('.', ',');
-  var removedText = 'Удалено объектов: ' + removed + ', освобождено ' + freedMb + ' МБ.';
-  if (errors.length) {
-    var errText = 'Очистка завершена с ошибками: ' + errors.slice(0, 2).join('; ');
-    if (errors.length > 2) { errText += ' и ещё ' + (errors.length - 2); }
-    if (removed) { errText = removedText + ' ' + errText; }
-    self.commandRouter.pushToastMessage('warning', 'Звук', errText);
-  } else if (removed) {
-    self.commandRouter.pushToastMessage('success', 'Звук', removedText);
-  } else {
-    self.commandRouter.pushToastMessage('success', 'Звук', 'Лишних файлов не найдено.');
-  }
-  self.logger.info('ZVUK: cleanup: объектов ' + removed + ', ошибок ' + errors.length + ', освобождено ' + freed + ' байт');
-  return libQ.resolve();
-};
-
-Zvuk.prototype._applyUpdate = function (remoteVersion, fetched) {
-  var self = this;
-  var tx;
-  try {
-    tx = UpdateGuard.applyFiles(__dirname, fetched);
-  } catch (e) {
-    self.logger.error('ZVUK: update: validation/write failed: ' + (e && e.message ? e.message : e));
-    self.commandRouter.pushToastMessage('error', 'Звук',
-      'Обновление не удалось: ' + (e && e.message ? e.message : e) + '. Установленная версия не изменена.');
-    return;
-  }
-  self.logger.info('ZVUK: update: written ' + tx.written + ' files, version ' + remoteVersion);
-
-  function finishSuccess(installRan) {
-    // v0.0.98: пересборка волны-иконок — сносим кэш, новый код перерисует при рестарте
-    try {
-      var iconsDir = path.join(__dirname, 'icons');
-      fs.readdirSync(iconsDir).forEach(function (f) {
-        if (/^wave_\d+\.(png|json)$/.test(f)) { fs.unlinkSync(path.join(iconsDir, f)); }
-      });
-      self.logger.info('ZVUK: update: кэш волны-иконок очищен');
-    } catch (e) { self.logger.error('ZVUK: update: cache clear: ' + e); }
-    var names = fetched.map(function (r) { return r.file; }).join(', ');
+    if (!result.updated) {
+      self.commandRouter.pushToastMessage('success', 'Звук',
+        'Все файлы актуальны: установлена ' + localVersion + '.');
+      defer.resolve();
+      return;
+    }
+    var names = result.files.join(', ');
     self.commandRouter.pushToastMessage('success', 'Звук',
-      'Обновление до ' + remoteVersion + ' установлено (' + tx.written + ' файл.' +
-      (installRan ? ', зависимости проверены' : '') + '): ' + names.slice(0, 140) +
+      'Обновление до ' + result.version + ' установлено (' + result.written + ' файл.' +
+      (result.installRan ? ', зависимости проверены' : '') + '): ' + names.slice(0, 140) +
       '. Перезапуск через 5 секунд...');
-    setTimeout(function () {
-      exec('sudo systemctl restart volumio', function (err) {
-        if (err) { self.logger.error('ZVUK: restart failed: ' + err); }
-      });
-    }, 5000);
-  }
-
-  var installPath = path.join(__dirname, 'install.sh');
-  if (!fs.existsSync(installPath)) {
-    self.logger.warn('ZVUK: update: install.sh не найден — зависимости не проверялись');
-    finishSuccess(false);
-    return;
-  }
-  try {
-    execFile('/bin/bash', [installPath], {
-      cwd: __dirname,
-      timeout: 120000,
-      maxBuffer: 4 * 1024 * 1024
-    }, function (err, stdout, stderr) {
-      if (err) {
-        self.logger.error('ZVUK: update: install.sh failed: ' + (err && err.message ? err.message : err) +
-          (stderr ? ' / ' + String(stderr).trim().slice(-1000) : ''));
-        tx.rollback();
-        self.logger.warn('ZVUK: update: файлы возвращены к предыдущей версии');
-        self.commandRouter.pushToastMessage('error', 'Звук',
-          'Обновление отменено: install.sh завершился с ошибкой. Файлы возвращены.');
-        return;
-      }
-      if (stdout) { self.logger.info('ZVUK: update: install.sh: ' + String(stdout).trim().slice(-1000)); }
-      if (stderr) { self.logger.info('ZVUK: update: install.sh stderr: ' + String(stderr).trim().slice(-1000)); }
-      finishSuccess(true);
-    });
-  } catch (e) {
-    self.logger.error('ZVUK: update: install.sh launch failed: ' + (e && e.message ? e.message : e));
-    tx.rollback();
-    self.logger.warn('ZVUK: update: файлы возвращены к предыдущей версии');
-    self.commandRouter.pushToastMessage('error', 'Звук',
-      'Обновление отменено: не удалось запустить install.sh. Файлы возвращены.');
-  }
+    defer.resolve();
+  });
+  return defer.promise;
 };

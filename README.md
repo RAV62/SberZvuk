@@ -1,6 +1,8 @@
+> **Архив.** Актуальный код: [RAV62/volumio/plugins/sberzvuk](https://github.com/RAV62/volumio/tree/main/plugins/sberzvuk). Этот репозиторий получает только переходный релиз v0.1.37, после которого плагин обновляется из монорепозитория.
+
 # ZVUK — плагин Volumio
 
-> **Стабильная версия: v0.1.36**
+> **Стабильная версия: v0.1.37**
 
 ![Главный экран плагина ZVUK в Volumio](screenshots/plugin.png)
 
@@ -130,17 +132,17 @@ sudo apt-get update && sudo apt-get install -y git
 
 ```bash
 cd /home/volumio
-git clone https://github.com/RAV62/SberZvuk.git
-cd /home/volumio/SberZvuk
-sudo chown -R volumio:volumio /home/volumio/SberZvuk
-sudo chmod -R u+rwX /home/volumio/SberZvuk
+git clone https://github.com/RAV62/volumio.git
+cd /home/volumio/volumio/plugins/sberzvuk
+sudo chown -R volumio:volumio /home/volumio/volumio/plugins/sberzvuk
+sudo chmod -R u+rwX /home/volumio/volumio/plugins/sberzvuk
 ```
 
 Если репозиторий уже склонирован ранее, вместо `git clone` обновите его:
 
 ```bash
-cd /home/volumio/SberZvuk
-sudo chown -R volumio:volumio /home/volumio/SberZvuk
+cd /home/volumio/volumio/plugins/sberzvuk
+sudo chown -R volumio:volumio /home/volumio/volumio/plugins/sberzvuk
 git fetch --tags
 git pull --ff-only
 ```
@@ -152,7 +154,7 @@ git pull --ff-only
 «No package found». Сам установщик использует sudo там, где это нужно.
 
 ```bash
-cd /home/volumio/SberZvuk
+cd /home/volumio/volumio/plugins/sberzvuk
 volumio plugin install
 ```
 
@@ -196,11 +198,11 @@ FLAC, Высокое 320 kbps или Среднее 128 kbps.
 
 ### Папка уже существует
 
-Если при `git clone` появляется `destination path 'SberZvuk' already exists and is not an empty directory`, повторно клонировать репозиторий не нужно. Обновите существующий клон:
+Если при `git clone` появляется `destination path 'volumio' already exists and is not an empty directory`, повторно клонировать репозиторий не нужно. Обновите существующий клон:
 
 ```bash
-cd /home/volumio/SberZvuk
-sudo chown -R volumio:volumio /home/volumio/SberZvuk
+cd /home/volumio/volumio/plugins/sberzvuk
+sudo chown -R volumio:volumio /home/volumio/volumio/plugins/sberzvuk
 git fetch --tags
 git pull --ff-only
 ```
@@ -214,10 +216,10 @@ git pull --ff-only
 Исправьте владельца клона и удалите только сборочные артефакты:
 
 ```bash
-sudo chown -R volumio:volumio /home/volumio/SberZvuk
-sudo chmod -R u+rwX /home/volumio/SberZvuk
-sudo rm -rf /home/volumio/SberZvuk/node_modules
-sudo rm -f /home/volumio/SberZvuk/*.zip
+sudo chown -R volumio:volumio /home/volumio/volumio/plugins/sberzvuk
+sudo chmod -R u+rwX /home/volumio/volumio/plugins/sberzvuk
+sudo rm -rf /home/volumio/volumio/plugins/sberzvuk/node_modules
+sudo rm -f /home/volumio/volumio/plugins/sberzvuk/*.zip
 sudo rm -rf /tmp/plugins /data/temp/downloaded_plugin
 sudo rm -f /tmp/installog
 ```
@@ -232,7 +234,7 @@ sudo chown -R volumio:volumio /data/plugins
 Повторите установку штатно, без `sudo`:
 
 ```bash
-cd /home/volumio/SberZvuk
+cd /home/volumio/volumio/plugins/sberzvuk
 volumio plugin install
 ```
 
@@ -254,8 +256,8 @@ sudo rm -rf /data/plugins/music_service/zvuk
 Для обновления используется другая команда:
 
 ```bash
-cd /home/volumio/SberZvuk
-sudo chown -R volumio:volumio /home/volumio/SberZvuk
+cd /home/volumio/volumio/plugins/sberzvuk
+sudo chown -R volumio:volumio /home/volumio/volumio/plugins/sberzvuk
 git fetch --tags
 git pull --ff-only
 volumio plugin update
@@ -308,7 +310,7 @@ The plugin may not work on this version of Volumio
 
 ```bash
 journalctl -u volumio --no-pager -n 100 | grep -i "ZVUK: плагин"
-# ZVUK: плагин v0.1.36 запущен
+# ZVUK: плагин v0.1.37 запущен
 ```
 
 ## Освободить место после установки
@@ -326,8 +328,8 @@ journalctl -u volumio --no-pager -n 100 | grep -i "ZVUK: плагин"
 удалить:
 
 ```bash
-sudo rm -f /home/volumio/SberZvuk/*.zip
-sudo rm -rf /home/volumio/SberZvuk
+sudo rm -f /home/volumio/volumio/plugins/sberzvuk/*.zip
+sudo rm -rf /home/volumio/volumio/plugins/sberzvuk
 ```
 
 Временные файлы установщика:
@@ -353,13 +355,13 @@ sudo find /data/plugins/music_service/zvuk -name '*.bak' -delete
 - `radio_catalog.json` — кэш списка радиостанций.
 
 Если планируете обновляться командой `volumio plugin update`, исходный клон
-`/home/volumio/SberZvuk` лучше оставить; при обновлении кнопкой в настройках он
+`/home/volumio/volumio/plugins/sberzvuk` лучше оставить; при обновлении кнопкой в настройках он
 не нужен.
 
 ## Репозиторий
 
-Автор и поддержка: [RAV62/SberZvuk](https://github.com/RAV62/SberZvuk).
-Актуальная стабильная версия помечена тегом `v0.1.36-stable`.
+Автор и поддержка: [RAV62/volumio](https://github.com/RAV62/volumio/tree/main/plugins/sberzvuk).
+Актуальная стабильная версия помечена тегом `v0.1.37-stable`.
 
 История версий: [CHANGELOG.md](CHANGELOG.md).
 
