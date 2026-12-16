@@ -546,7 +546,16 @@ Zvuk.prototype.saveOptions = function (data) {
     }
     var _oldToken = self.token;
     self.token = self.config.get('token') || null;
-    if (self.token !== _oldToken) { self._resetUserCaches(); }
+    if (self.token !== _oldToken) {
+      self._resetUserCaches();
+      // Радио могло стартовать до появления токена и остаться на seed-каталоге
+      // (12 FM-станций). После сохранения токена перечитываем полный каталог.
+      if (self.radio && self.token) {
+        self.radio.catalog = null;
+        self.radio.catalogFetched = false;
+        self.radio.loadCatalog().then(function () {}).fail(function () {});
+      }
+    }
     self.logger.info('ZVUK: options saved, token set: ' + (self.token ? 'yes' : 'no') +
       ', quality: ' + self.config.get('quality') +
       ', langvocal: ' + self.config.get('wave_langvocal') +
